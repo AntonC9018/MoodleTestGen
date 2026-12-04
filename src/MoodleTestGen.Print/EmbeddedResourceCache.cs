@@ -20,19 +20,19 @@ internal static class EmbeddedResourceCache
         {
             var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             Debug.Assert(!string.IsNullOrEmpty(localAppData));
-            return Path.Combine(localAppData, "MoodleTestGen", "Print", "cache");
+            return Path.Combine(path1: localAppData, path2: "MoodleTestGen", path3: "Print", path4: "cache");
         }
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         Debug.Assert(!string.IsNullOrEmpty(userProfile));
         if (OperatingSystem.IsMacOS())
         {
-            return Path.Combine(userProfile, "Library", "Caches", "MoodleTestGen", "Print");
+            return Path.Combine(paths: [userProfile, "Library", "Caches", "MoodleTestGen", "Print"]);
         }
         var xdgCache = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
         var cacheRoot = string.IsNullOrWhiteSpace(xdgCache)
-            ? Path.Combine(userProfile, ".cache")
+            ? Path.Combine(path1: userProfile, path2: ".cache")
             : xdgCache;
-        return Path.Combine(cacheRoot, "MoodleTestGen", "Print");
+        return Path.Combine(path1: cacheRoot, path2: "MoodleTestGen", path3: "Print");
     }
 
     public static byte[] ReadResource(Assembly assembly, string resourceName)
@@ -57,7 +57,7 @@ internal static class EmbeddedResourceCache
         var hash = SHA256.HashData(bytes);
         var hashString = Convert.ToHexString(hash).ToLowerInvariant();
         var fileName = $"{fileNamePrefix}-{hashString[..16]}{extension}";
-        var directory = Path.Combine(SelectCacheDirectory(), subdirectory);
+        var directory = Path.Combine(path1: SelectCacheDirectory(), path2: subdirectory);
         CreatePrivateDirectory(directory);
         var destination = Path.Combine(path1: directory, path2: fileName);
         if (File.Exists(destination))

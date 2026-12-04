@@ -15,7 +15,7 @@ public static class DocxTemplateRenderer
         var overrideDirectory = Environment.GetEnvironmentVariable(OverrideDirectory);
         if (!string.IsNullOrWhiteSpace(overrideDirectory))
         {
-            return Path.Combine(overrideDirectory, "index.js");
+            return Path.Combine(path1: overrideDirectory, path2: "index.js");
         }
 
         var bytes = EmbeddedResourceCache.ReadResource(

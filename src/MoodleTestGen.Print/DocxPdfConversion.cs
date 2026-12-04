@@ -103,7 +103,7 @@ public static class DocxPdfConversion
         {
             foreach (var fileName in fileNames)
             {
-                var fullPath = Path.Combine(directory, fileName);
+                var fullPath = Path.Combine(path1: directory, path2: fileName);
                 if (File.Exists(fullPath))
                 {
                     return fullPath;
@@ -169,7 +169,8 @@ public static class DocxPdfConversion
                 var stagedInputs = new string[files.Length];
                 for (var index = 0; index < files.Length; index++)
                 {
-                    var stagedPath = Path.Combine(stagingDirectory, $"{index}.docx");
+                    var stagedFileName = $"{index}.docx";
+                    var stagedPath = Path.Combine(path1: stagingDirectory, path2: stagedFileName);
                     File.Copy(sourceFileName: files[index].InputPath, destFileName: stagedPath);
                     stagedInputs[index] = stagedPath;
                 }
