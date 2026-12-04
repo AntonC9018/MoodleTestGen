@@ -1,7 +1,5 @@
 # MoodleTestGen.Print
 
-# MoodleTestGen.Print
-
 Generate Print Exams from `Quiz` using a configurable DOCX template and a typed model mapper.
 The package embeds its Node.js renderer and a small neutral sample template. The template is
 embedded to keep the default printing path usable from library, CLI, and single-file consumers
@@ -31,3 +29,10 @@ The renderer runs `node` with JSON over standard input. It extracts the embedded
 content-hashed user cache file and keeps `DOCX_CONVERSION_IMPL_DIR` as a development override.
 PDF output uses Word COM on Windows when available, with LibreOffice fallback; elsewhere it uses
 LibreOffice (`soffice --headless --convert-to pdf`). LibreOffice batches run in chunks of 200.
+
+## Templates are trusted code
+
+DOCX templates can contain JavaScript expressions that are evaluated by `docx-templates` with
+`noSandbox: true`. The Node.js `vm` module is not a security boundary, so a template can run
+arbitrary code with the privileges of the current user. Only render templates you trust,
+exactly as you would only run a script you trust.

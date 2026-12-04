@@ -149,6 +149,11 @@ public sealed record PrintExamContext(
 
 public sealed record PrintExamOptions
 {
+    /// <summary>
+    /// Path to the DOCX template.
+    /// Templates are trusted code: their embedded expressions are evaluated without a sandbox
+    /// and can run arbitrary code as the current user, so never use a template from an untrusted source.
+    /// </summary>
     public required string TemplatePath { get; init; }
     public required TimeSpan Duration { get; init; }
     public Language Language { get; init; } = Language.En;
