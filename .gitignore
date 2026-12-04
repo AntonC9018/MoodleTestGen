@@ -1,0 +1,6 @@
+**/bin/
+**/obj/
+*.user
+TestResults/
+artifacts/
+**/__pycache__/
