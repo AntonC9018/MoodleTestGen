@@ -13,6 +13,10 @@
   },
   "scripts": {
     "start": "node index.js",
-    "test": "node --test"
+    "test": "node --test",
+    "bundle": "esbuild index.js --bundle --platform=node --format=cjs --target=node20 --minify --outfile=dist/docx-conversion.cjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }
