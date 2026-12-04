@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>MoodleTestGen.Print</PackageId>
+    <Description>Print exam and DOCX template conversion support for MoodleTestGen.</Description>
+    <PackageLicenseExpression>MIT AND ISC AND Zlib</PackageLicenseExpression>
+    <DefaultItemExcludes>$(DefaultItemExcludes);js/node_modules/**;js/dist/**</DefaultItemExcludes>
+    <PrintJsDirectory>$(MSBuildProjectDirectory)/js</PrintJsDirectory>
+    <PrintJsNodeModulesStamp>$(PrintJsDirectory)/node_modules/.package-lock.json</PrintJsNodeModulesStamp>
+    <PrintJsBundlePath>$(PrintJsDirectory)/dist/docx-conversion.cjs</PrintJsBundlePath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../MoodleTestGen/MoodleTestGen.csproj" />
+    <ProjectReference Include="../MoodleTestGen.Abstractions/MoodleTestGen.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="js/dist/docx-conversion.cjs" LogicalName="MoodleTestGen.Print.docx-conversion.cjs" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <None Include="THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="/" />
+    <None Include="PROVENANCE.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <Target Name="InstallPrintJsDependencies"
+          BeforeTargets="BundlePrintJs"
+          Condition="'$(DesignTimeBuild)' != 'true'"
+          Inputs="$(PrintJsDirectory)/package.json;$(PrintJsDirectory)/package-lock.json"
+          Outputs="$(PrintJsNodeModulesStamp)">
+    <Exec WorkingDirectory="$(PrintJsDirectory)" Command="npm ci" />
+  </Target>
+
+  <Target Name="BundlePrintJs"
+          BeforeTargets="BeforeBuild;PrepareResources"
+          DependsOnTargets="InstallPrintJsDependencies"
+          Condition="'$(DesignTimeBuild)' != 'true'"
+          Inputs="$(PrintJsDirectory)/index.js;$(PrintJsDirectory)/normalize-ooxml.js;$(PrintJsDirectory)/package.json;$(PrintJsDirectory)/package-lock.json;$(PrintJsDirectory)/scripts/notices.mjs;$(PrintJsNodeModulesStamp)"
+          Outputs="$(PrintJsBundlePath);$(MSBuildProjectDirectory)/THIRD-PARTY-NOTICES.txt;$(MSBuildProjectDirectory)/PROVENANCE.md">
+    <Exec WorkingDirectory="$(PrintJsDirectory)" Command="npm run bundle" />
+  </Target>
+</Project>
