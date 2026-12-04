@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><PackageId>MoodleTestGen</PackageId><Description>Quiz authoring and Moodle XML export.</Description></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../MoodleTestGen.Abstractions/MoodleTestGen.Abstractions.csproj" />
+    <PackageReference Include="Anton.Utilities.RichText.Html" Version="$(AntonUtilitiesVersion)" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

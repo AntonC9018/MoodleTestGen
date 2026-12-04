@@ -1,0 +1,9 @@
+<Solution>
+  <Project Path="src/MoodleTestGen.Abstractions/MoodleTestGen.Abstractions.csproj" />
+  <Project Path="src/MoodleTestGen/MoodleTestGen.csproj" />
+  <Project Path="src/MoodleTestGen.Cli/MoodleTestGen.Cli.csproj" />
+  <Project Path="tests/MoodleTestGen.Abstractions.Tests/MoodleTestGen.Abstractions.Tests.csproj" />
+  <Project Path="tests/MoodleTestGen.Tests/MoodleTestGen.Tests.csproj" />
+  <Project Path="tests/MoodleTestGen.Cli.Tests/MoodleTestGen.Cli.Tests.csproj" />
+  <Project Path="samples/MoodleTestGen.Sample/MoodleTestGen.Sample.csproj" />
+</Solution>
