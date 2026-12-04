@@ -286,6 +286,87 @@ public sealed class PrintTests
     }
 
     [Fact]
+    public async Task FailedBatchPublishesNothingAndRemovesStaging()
+    {
+        var outputDirectory = CreateTemporaryDirectory();
+        try
+        {
+            var pipeline = CreatePipeline(splitter: new PerQuestionSet());
+            await using var converter = new FakePdfConverter(failure: new InvalidOperationException("boom"));
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => pipeline.PrintAsync(
+                quiz: CreateQuiz(),
+                outputDirectory: outputDirectory,
+                pdfConverter: converter));
+
+            Assert.Empty(Directory.EnumerateFileSystemEntries(outputDirectory));
+        }
+        finally
+        {
+            Directory.Delete(path: outputDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PrintedFileNamesIncludeQuizAndLanguage()
+    {
+        var outputDirectory = CreateTemporaryDirectory();
+        try
+        {
+            var pipeline = CreatePipeline(splitter: new PerQuestionSet());
+            await using var converter = new FakePdfConverter(failure: null);
+
+            var files = await pipeline.PrintAsync(
+                quiz: CreateQuiz(),
+                outputDirectory: outputDirectory,
+                pdfConverter: converter);
+
+            var docxNames = files
+                .Select(file => Path.GetFileName(file.InputPath))
+                .ToArray();
+            Assert.Equal(
+                expected: new[] { "Synthetic quiz-en-variant-1.docx", "Synthetic quiz-en-variant-2.docx" },
+                actual: docxNames);
+            Assert.All(files, file => Assert.True(File.Exists(file.InputPath)));
+            var remaining = Directory.EnumerateFileSystemEntries(outputDirectory).Count();
+            Assert.Equal(expected: 4, actual: remaining);
+        }
+        finally
+        {
+            Directory.Delete(path: outputDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void FractionalGradesKeepFullPrecision()
+    {
+        var builder = new QuizBuilder();
+        builder.Languages(languages: [Language.En]);
+        builder.QuestionSet(name: "Set", configure: set =>
+        {
+            set.Essay(question =>
+            {
+                question.Name("q");
+                question.Grade(1.125m);
+                question.Question(configure: text => text.Text(value: "Q", language: Language.En));
+            });
+        });
+        var quiz = builder.Build("Quiz");
+        var variant = SingleVariantFor(quiz);
+        var duration = TimeSpan.FromMinutes(value: 1);
+        var context = new PrintExamContext(
+            Quiz: quiz,
+            Variant: variant,
+            Language: Language.En,
+            Duration: duration,
+            GradingScale: OptionalGradingScale.Null);
+
+        var model = DefaultPrintExamModelMapper.Map(context);
+
+        Assert.Equal(expected: "1.125", actual: model.Questions[0].Points);
+    }
+
+    [Fact]
     public void LibreOfficeBatchChunkingHandlesEmptyAndMoreThanTwoHundredFiles()
     {
         var emptyBatch = new DocxPdfBatch(Files: Array.Empty<DocxPdfFile>());
@@ -446,11 +527,15 @@ public sealed class PrintTests
         public Task ConvertAsync(DocxPdfBatch batch, CancellationToken cancellationToken = default)
         {
             CallCount++;
-            if (failure is null)
+            if (failure is not null)
             {
-                return Task.CompletedTask;
+                return Task.FromException(failure);
             }
-            return Task.FromException(failure);
+            foreach (var file in batch.Files)
+            {
+                File.WriteAllBytes(path: file.OutputPath, bytes: []);
+            }
+            return Task.CompletedTask;
         }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
@@ -489,6 +574,22 @@ public sealed class PrintTests
             }
         }
         return null;
+    }
+
+    private static string CreateTemporaryDirectory()
+    {
+        return Directory.CreateTempSubdirectory(prefix: "print-pipeline-").FullName;
+    }
+
+    private static PrintExamPipeline<DefaultPrintExamModel> CreatePipeline(IVariantSplitter splitter)
+    {
+        var options = new PrintExamOptions
+        {
+            TemplatePath = PrintTemplates.GetSampleTemplatePath(),
+            Duration = TimeSpan.FromMinutes(value: 1),
+            VariantSplitter = splitter,
+        };
+        return new PrintExamPipeline<DefaultPrintExamModel>(options, DefaultPrintExamModelMapper.Map);
     }
 
     private static DocxPdfFile CreateTestFile(int index)

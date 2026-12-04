@@ -25,6 +25,12 @@ Use `IVariantSplitter` implementations directly or provide a custom splitter and
 needed. Pass an `IDocxPdfConverter` to `PrintAsync` to also create PDFs. Rich text is converted to
 WordprocessingML runs by `Anton.Utilities.RichText.Docx`.
 
+Files are named `<quiz>-<language>-variant-<n>.docx` (and `.pdf`). They are rendered into a private
+staging subdirectory of the output directory and moved to their final names only after every
+variant, and every PDF conversion, has succeeded, so a failed batch publishes nothing.
+External processes have a time limit of 10 minutes by default
+(`PrintExamOptions.ProcessTimeout`, and `processTimeout` of `DocxPdfConversion.CreateDefaultAsync`).
+
 The renderer runs `node` with JSON over standard input. It extracts the embedded bundle lazily to a
 content-hashed user cache file and keeps `DOCX_CONVERSION_IMPL_DIR` as a development override.
 PDF output uses Word COM on Windows when available, with LibreOffice fallback; elsewhere it uses

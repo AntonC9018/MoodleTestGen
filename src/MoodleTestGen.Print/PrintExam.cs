@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using Anton.Utilities.RichText;
 using Anton.Utilities.RichText.Docx;
@@ -167,54 +168,115 @@ public sealed record PrintExamOptions
 public sealed class PrintExamPipeline<TModel>(PrintExamOptions options, Func<PrintExamContext, TModel> modelMapper)
 {
     /// <summary>Renders the DOCX files only; the returned PDF paths are where a conversion would write.</summary>
-    public async Task<IReadOnlyList<DocxPdfFile>> PrintAsync(
+    public Task<IReadOnlyList<DocxPdfFile>> PrintAsync(
         Quiz quiz,
         string outputDirectory,
         CancellationToken cancellationToken = default)
     {
-        Debug.Assert(options.Duration >= TimeSpan.Zero);
-        Debug.Assert(quiz.Languages.Contains(options.Language));
-        Directory.CreateDirectory(outputDirectory);
-        var outputs = new List<DocxPdfFile>();
-        foreach (var variant in options.VariantSplitter.Split(quiz))
-        {
-            var quizName = new QuizName(quiz.Name);
-            var stem = $"{quizName}-variant-{variant.Index + 1}";
-            var docxFileName = $"{stem}.docx";
-            var docxPath = Path.Combine(path1: outputDirectory, path2: docxFileName);
-            var context = new PrintExamContext(
-                Quiz: quiz,
-                Variant: variant,
-                Language: options.Language,
-                Duration: options.Duration,
-                GradingScale: options.GradingScale);
-            var model = modelMapper(context);
-            await DocxTemplateRenderer.RenderAsync(
-                templatePath: options.TemplatePath,
-                outputPath: docxPath,
-                model: model,
-                timeout: options.ProcessTimeout,
-                cancellationToken: cancellationToken);
-            var pdfPath = Path.ChangeExtension(path: docxPath, extension: ".pdf");
-            outputs.Add(new DocxPdfFile(InputPath: docxPath, OutputPath: pdfPath));
-        }
-        return outputs;
+        return PrintCoreAsync(
+            quiz: quiz,
+            outputDirectory: outputDirectory,
+            pdfConverter: null,
+            cancellationToken: cancellationToken);
     }
 
     /// <summary>Renders the DOCX files and converts them to PDF with the given converter.</summary>
-    public async Task<IReadOnlyList<DocxPdfFile>> PrintAsync(
+    public Task<IReadOnlyList<DocxPdfFile>> PrintAsync(
         Quiz quiz,
         string outputDirectory,
         IDocxPdfConverter pdfConverter,
         CancellationToken cancellationToken = default)
     {
-        var outputs = await PrintAsync(
+        return PrintCoreAsync(
             quiz: quiz,
             outputDirectory: outputDirectory,
+            pdfConverter: pdfConverter,
             cancellationToken: cancellationToken);
-        var batch = new DocxPdfBatch(Files: outputs);
-        await pdfConverter.ConvertAsync(batch, cancellationToken);
-        return outputs;
+    }
+
+    /// <summary>
+    /// Renders (and converts) everything in a private staging subdirectory of the output directory,
+    /// and moves the results to their final names only after every step has succeeded,
+    /// so a failed batch publishes nothing.
+    /// </summary>
+    private async Task<IReadOnlyList<DocxPdfFile>> PrintCoreAsync(
+        Quiz quiz,
+        string outputDirectory,
+        IDocxPdfConverter? pdfConverter,
+        CancellationToken cancellationToken)
+    {
+        Debug.Assert(options.Duration >= TimeSpan.Zero);
+        Debug.Assert(quiz.Languages.Contains(options.Language));
+        Directory.CreateDirectory(outputDirectory);
+        var stagingDirectory = CreateStagingDirectory(outputDirectory);
+        try
+        {
+            var staged = new List<DocxPdfFile>();
+            var final = new List<DocxPdfFile>();
+            var quizName = new QuizName(quiz.Name);
+            foreach (var variant in options.VariantSplitter.Split(quiz))
+            {
+                var stem = $"{quizName}-{options.Language}-variant-{variant.Index + 1}";
+                var context = new PrintExamContext(
+                    Quiz: quiz,
+                    Variant: variant,
+                    Language: options.Language,
+                    Duration: options.Duration,
+                    GradingScale: options.GradingScale);
+                var model = modelMapper(context);
+                var docxFileName = $"{stem}.docx";
+                var stagedDocxPath = Path.Combine(path1: stagingDirectory, path2: docxFileName);
+                await DocxTemplateRenderer.RenderAsync(
+                    templatePath: options.TemplatePath,
+                    outputPath: stagedDocxPath,
+                    model: model,
+                    timeout: options.ProcessTimeout,
+                    cancellationToken: cancellationToken);
+                var stagedPdfPath = Path.ChangeExtension(path: stagedDocxPath, extension: ".pdf");
+                staged.Add(new DocxPdfFile(InputPath: stagedDocxPath, OutputPath: stagedPdfPath));
+                var finalDocxPath = Path.Combine(path1: outputDirectory, path2: docxFileName);
+                var finalPdfPath = Path.ChangeExtension(path: finalDocxPath, extension: ".pdf");
+                final.Add(new DocxPdfFile(InputPath: finalDocxPath, OutputPath: finalPdfPath));
+            }
+            if (pdfConverter is not null)
+            {
+                await pdfConverter.ConvertAsync(new DocxPdfBatch(Files: staged), cancellationToken);
+            }
+            for (var index = 0; index < staged.Count; index++)
+            {
+                MoveReplacing(source: staged[index].InputPath, destination: final[index].InputPath);
+                if (pdfConverter is not null)
+                {
+                    MoveReplacing(source: staged[index].OutputPath, destination: final[index].OutputPath);
+                }
+            }
+            return final;
+        }
+        finally
+        {
+            Directory.Delete(path: stagingDirectory, recursive: true);
+        }
+    }
+
+    private static string CreateStagingDirectory(string outputDirectory)
+    {
+        var name = $".print-staging-{Guid.NewGuid():N}";
+        var path = Path.Combine(path1: outputDirectory, path2: name);
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(path);
+        }
+        else
+        {
+            var privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            Directory.CreateDirectory(path: path, unixCreateMode: privateMode);
+        }
+        return path;
+    }
+
+    private static void MoveReplacing(string source, string destination)
+    {
+        File.Move(sourceFileName: source, destFileName: destination, overwrite: true);
     }
 }
 
@@ -250,7 +312,7 @@ public static class DefaultPrintExamModelMapper
                     Number: (index + 1).ToString(),
                     Name: question.Name,
                     Text: text,
-                    Points: question.Grade.ToString("0.##"),
+                    Points: question.Grade.ToString(CultureInfo.InvariantCulture),
                     Answers: answers,
                     IsEssay: question is Essay);
             }

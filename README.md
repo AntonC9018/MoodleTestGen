@@ -42,7 +42,9 @@ dotnet run -- print arithmetic --output ./out
 dotnet run -- print arithmetic --output ./out --pdf
 ```
 
-`print` writes a DOCX for each selected Variant. It uses the embedded neutral sample template by
+`print` writes a DOCX for each selected Variant, named `<quiz>-<language>-variant-<n>.docx`
+(for example `arithmetic-en-variant-1.docx`). Output is staged and only published once every file
+has been produced. It uses the embedded neutral sample template by
 default; pass `--template ./exam-template.docx` to use a custom `.docx` template. `--duration`
 accepts a `TimeSpan` such as `01:30:00`. Add `--pdf` to convert generated DOCX files with
 Microsoft Word on Windows when available, or LibreOffice (`soffice`) otherwise. Node.js must be
