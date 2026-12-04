@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><PackageId>MoodleTestGen.Cli</PackageId><Description>Command line runner for MoodleTestGen drivers.</Description></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../MoodleTestGen/MoodleTestGen.csproj" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <PackageReference Include="CommandDotNet" Version="8.1.1" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.0" />
+  </ItemGroup>
+</Project>

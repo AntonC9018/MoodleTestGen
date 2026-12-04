@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../src/MoodleTestGen.Cli/MoodleTestGen.Cli.csproj" />
+    <PackageReference Include="CommandDotNet.TestTools" Version="7.1.0" />
+  </ItemGroup>
+</Project>

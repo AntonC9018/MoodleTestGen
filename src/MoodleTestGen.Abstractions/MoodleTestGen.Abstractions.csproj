@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>MoodleTestGen.Abstractions</PackageId>
+    <Description>Shared MoodleTestGen value types and interfaces.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Anton.Utilities.Wrappers" Version="$(AntonUtilitiesVersion)" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

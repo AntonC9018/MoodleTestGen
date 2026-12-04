@@ -1,15 +1,46 @@
 # MoodleTestGen
 
-Author quizzes in C#, export them as Moodle XML, print them as DOCX/PDF exams, and apply them to
-a Moodle course through browser automation.
+Author multilingual quizzes in C#, export Moodle XML, and run the workflow from a small C# driver.
 
-Packages target `net10.0`:
+## Quick start
 
-- `MoodleTestGen.Abstractions` — extensible value types (`Language`, `Degree`, `Specialty`,
-  `AttendanceMode`, category paths) and shared interfaces.
-- `MoodleTestGen` — `QuizBuilder`, question sets, and Moodle XML serialization.
-- `MoodleTestGen.Print` — DOCX templating and PDF conversion for printed exams.
-- `MoodleTestGen.Moodle` — Playwright automation that applies a quiz to a Moodle course.
-- `MoodleTestGen.Cli` — a `CommandDotNet` runner for small C# driver programs.
+Create a console app that references `MoodleTestGen.Cli`, then configure a quiz in `Program.cs`:
 
-Licensed under MIT.
+```csharp
+using MoodleTestGen;
+using MoodleTestGen.Cli;
+
+var app = MoodleTestGenApp.CreateBuilder(args);
+app.AddQuiz("arithmetic", quiz =>
+{
+    quiz.Languages(Language.En);
+    quiz.MultiChoice(question =>
+    {
+        question.Name("addition");
+        question.Question(text => text.Text("What is 2 + 2?"));
+        question.Answer(answer =>
+        {
+            answer.Text("4");
+            answer.Correct();
+        });
+        question.Answer(answer =>
+        {
+            answer.Text("5");
+            answer.Wrong();
+        });
+    });
+});
+return await app.RunAsync();
+```
+
+List configured quizzes or export one as Moodle XML:
+
+```sh
+dotnet run -- list
+dotnet run -- xml arithmetic --language en --output ./out
+```
+
+Runtime settings load from `appsettings.json`, `appsettings.Local.json`, user secrets, environment
+variables prefixed with `MOODLETESTGEN__`, and command-line flags.
+
+Packages target `net10.0`. Licensed under MIT.
