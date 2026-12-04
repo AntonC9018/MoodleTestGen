@@ -1,0 +1,372 @@
+using System.Globalization;
+
+namespace MoodleTestGen.Moodle;
+
+/// <summary>Pure planning logic: turns a request and a preflight snapshot into an <see cref="ApplyPlan"/>.</summary>
+public static class ApplyPlanner
+{
+    private const int MaximumCopyNumber = 1000;
+
+    /// <summary>The categories and title the request targets, before any conflict is resolved.</summary>
+    public static ApplyTargets Targets(MoodleApplyRequest request)
+    {
+        var baseCategory = LanguageBaseCategory(request);
+        var sets = TargetSets(request.Quiz, baseCategory);
+        return new ApplyTargets(BaseCategory: baseCategory, Sets: sets, QuizTitle: request.QuizTitle);
+    }
+
+    public static ApplyPlan Plan(MoodleApplyRequest request, PreflightSnapshot snapshot)
+    {
+        var targets = Targets(request);
+        var policy = request.ConflictPolicy;
+        var conflicts = new List<DetectedConflict>();
+        var existingPaths = snapshot.Categories
+            .Select(category => category.Path.Value)
+            .ToHashSet(CategoryPaths.Comparer);
+
+        var baseCategory = targets.BaseCategory;
+        var existingTargetPaths = ExistingTargetPaths(targets, existingPaths);
+        if (existingTargetPaths.Count > 0)
+        {
+            var resolution = policy[ConflictKind.ExistingCategory];
+            conflicts.Add(new DetectedConflict(
+                Kind: ConflictKind.ExistingCategory,
+                Resolution: resolution,
+                Items: existingTargetPaths));
+            if (resolution == ConflictResolution.CreateNew)
+            {
+                baseCategory = FreshBaseCategory(request.Quiz, targets.BaseCategory, existingPaths);
+            }
+        }
+
+        var questions = PlanQuestions(
+            selector: request.Quiz.XmlOptions.CategoryPathSelector,
+            targets: targets,
+            effectiveBase: baseCategory,
+            snapshot: snapshot,
+            policy: policy,
+            conflicts: conflicts);
+
+        var quizTitle = targets.QuizTitle;
+        var sameTitleQuizzes = snapshot.Quizzes
+            .Where(quiz => TitlesEqual(first: quiz.Title, second: targets.QuizTitle))
+            .ToArray();
+        if (sameTitleQuizzes.Length > 0)
+        {
+            var resolution = policy[ConflictKind.ExistingQuiz];
+            var items = sameTitleQuizzes.Select(DescribeQuiz).ToArray();
+            conflicts.Add(new DetectedConflict(Kind: ConflictKind.ExistingQuiz, Resolution: resolution, Items: items));
+            if (resolution == ConflictResolution.CreateNew)
+            {
+                quizTitle = FreshQuizTitle(targets.QuizTitle, snapshot.Quizzes);
+            }
+        }
+
+        var categoriesToCreate = CategoriesToCreate(questions, existingPaths);
+        var blockers = Blockers(request, conflicts, questions);
+        return new ApplyPlan
+        {
+            Request = request,
+            Snapshot = snapshot,
+            Conflicts = conflicts,
+            Blockers = blockers,
+            BaseCategory = baseCategory,
+            CategoriesToCreate = categoriesToCreate,
+            Questions = questions,
+            QuizTitle = quizTitle,
+        };
+    }
+
+    private static BaseCategoryPath LanguageBaseCategory(MoodleApplyRequest request)
+    {
+        var configured = request.Quiz.XmlOptions.BaseCategory;
+        if (request.Quiz.Languages.Count == 1)
+        {
+            return configured;
+        }
+        // Question ids are shared between languages, so each language needs its own categories.
+        return new BaseCategoryPath($"{configured.Value}/{request.Language}");
+    }
+
+    private static SetTarget[] TargetSets(Quiz quiz, BaseCategoryPath baseCategory)
+    {
+        var selector = quiz.XmlOptions.CategoryPathSelector;
+        return quiz.QuestionSets
+            .Select(set => new SetTarget(Set: set, Category: selector(baseCategory, set)))
+            .ToArray();
+    }
+
+    private static List<string> ExistingTargetPaths(ApplyTargets targets, HashSet<string> existingPaths)
+    {
+        var result = new List<string>();
+        var candidates = targets.Sets
+            .Select(set => set.Category.Value)
+            .Prepend(targets.BaseCategory.Value)
+            .Distinct(CategoryPaths.Comparer);
+        foreach (var candidate in candidates)
+        {
+            if (existingPaths.Contains(candidate))
+            {
+                result.Add(candidate);
+            }
+        }
+        return result;
+    }
+
+    private static BaseCategoryPath FreshBaseCategory(
+        Quiz quiz,
+        BaseCategoryPath original,
+        HashSet<string> existingPaths)
+    {
+        var separator = original.Value.LastIndexOf('/');
+        var parent = separator < 0 ? "" : original.Value[..(separator + 1)];
+        var name = original.Value[(separator + 1)..];
+        for (var copyNumber = 2; copyNumber <= MaximumCopyNumber; copyNumber++)
+        {
+            var copyName = CopyName(name: name, copyNumber: copyNumber);
+            var candidate = new BaseCategoryPath($"{parent}{copyName}");
+            var sets = TargetSets(quiz, candidate);
+            var targets = new ApplyTargets(BaseCategory: candidate, Sets: sets, QuizTitle: "");
+            var collisions = ExistingTargetPaths(targets, existingPaths);
+            if (collisions.Count == 0)
+            {
+                return candidate;
+            }
+        }
+        throw new FreshNameUnavailableException(original.Value);
+    }
+
+    private static List<PlannedQuestion> PlanQuestions(
+        CategoryPathSelector selector,
+        ApplyTargets targets,
+        BaseCategoryPath effectiveBase,
+        PreflightSnapshot snapshot,
+        ConflictPolicy policy,
+        List<DetectedConflict> conflicts)
+    {
+        var categoryPaths = snapshot.Categories.ToDictionary(
+            keySelector: category => category.Ref,
+            elementSelector: category => category.Path);
+        var candidates = snapshot.Questions
+            .Where(question => targets.Contains(categoryPaths[question.Category]))
+            .ToArray();
+        var result = new List<PlannedQuestion>();
+        var duplicates = new List<string>();
+        var skipDuplicates = policy[ConflictKind.DuplicateQuestions] == ConflictResolution.Skip;
+        foreach (var setTarget in targets.Sets)
+        {
+            // The XML export re-runs the selector against the effective base, so the plan does too.
+            var effectiveCategory = selector(effectiveBase, setTarget.Set);
+            foreach (var question in setTarget.Set.Questions)
+            {
+                var duplicate = FindDuplicate(question, candidates);
+                if (duplicate is null)
+                {
+                    result.Add(new PlannedQuestion(
+                        Question: question,
+                        Category: effectiveCategory,
+                        ExistingQuestion: OptionalMoodleQuestionId.Null));
+                    continue;
+                }
+                var existingPath = categoryPaths[duplicate.Category];
+                var idNumber = question.IdNumber.Value.Value;
+                var existingQuestion = $"question {duplicate.Id.Value} '{duplicate.Name}' in '{existingPath.Value}'";
+                var description = $"{question.Name} ({idNumber}) matches {existingQuestion}";
+                duplicates.Add(description);
+                if (skipDuplicates)
+                {
+                    result.Add(new PlannedQuestion(
+                        Question: question,
+                        Category: existingPath,
+                        ExistingQuestion: duplicate.Id));
+                    continue;
+                }
+                result.Add(new PlannedQuestion(
+                    Question: question,
+                    Category: effectiveCategory,
+                    ExistingQuestion: OptionalMoodleQuestionId.Null));
+            }
+        }
+        if (duplicates.Count > 0)
+        {
+            conflicts.Add(new DetectedConflict(
+                Kind: ConflictKind.DuplicateQuestions,
+                Resolution: policy[ConflictKind.DuplicateQuestions],
+                Items: duplicates));
+        }
+        return result;
+    }
+
+    private static ExistingQuestion? FindDuplicate(QuizQuestion question, ExistingQuestion[] candidates)
+    {
+        var idNumber = question.IdNumber.Value.Value;
+        var byIdNumber = candidates.FirstOrDefault(existing =>
+        {
+            if (!existing.IdNumber.HasValue)
+            {
+                return false;
+            }
+            var existingIdNumber = existing.IdNumber.Value.Value;
+            if (!string.Equals(existingIdNumber, idNumber, StringComparison.Ordinal))
+            {
+                return false;
+            }
+            return true;
+        });
+        if (byIdNumber is not null)
+        {
+            return byIdNumber;
+        }
+        var byName = candidates.FirstOrDefault(existing => string.Equals(existing.Name, question.Name, StringComparison.Ordinal));
+        return byName;
+    }
+
+    private static List<PlannedCategory> CategoriesToCreate(
+        List<PlannedQuestion> questions,
+        HashSet<string> existingPaths)
+    {
+        var result = new List<PlannedCategory>();
+        var planned = new HashSet<string>(CategoryPaths.Comparer);
+        var importedCategories = questions
+            .Where(question => question.IsImported)
+            .Select(question => question.Category);
+        foreach (var category in importedCategories)
+        {
+            var segments = category.Value.Split('/');
+            for (var length = 1; length <= segments.Length; length++)
+            {
+                var path = string.Join('/', segments[..length]);
+                if (existingPaths.Contains(path))
+                {
+                    continue;
+                }
+                if (!planned.Add(path))
+                {
+                    continue;
+                }
+                var fullPath = new FullCategoryPath(path);
+                result.Add(new PlannedCategory(fullPath));
+            }
+        }
+        return result;
+    }
+
+    private static List<ApplyBlocker> Blockers(
+        MoodleApplyRequest request,
+        List<DetectedConflict> conflicts,
+        List<PlannedQuestion> questions)
+    {
+        var blockers = new List<ApplyBlocker>();
+        foreach (var conflict in conflicts)
+        {
+            if (conflict.Resolution != ConflictResolution.Abort)
+            {
+                continue;
+            }
+            blockers.Add(new ApplyBlocker(
+                Kind: ApplyBlockerKind.ConflictAborted,
+                Message: $"{conflict.Kind} conflict is resolved with Abort."));
+        }
+        if (questions.Count == 0)
+        {
+            blockers.Add(new ApplyBlocker(Kind: ApplyBlockerKind.EmptyQuiz, Message: "The quiz has no questions."));
+        }
+        var settings = request.Settings;
+        if (settings.OpenTime.HasValue && settings.CloseTime.HasValue)
+        {
+            if (settings.CloseTime.ValueOrThrow.Value <= settings.OpenTime.ValueOrThrow.Value)
+            {
+                blockers.Add(new ApplyBlocker(
+                    Kind: ApplyBlockerKind.InvalidSettings,
+                    Message: "The quiz close time must be after its open time."));
+            }
+        }
+        if (settings.RandomQuestionsPerCategory.HasValue)
+        {
+            AddRandomSelectionBlockers(
+                count: settings.RandomQuestionsPerCategory.ValueOrThrow,
+                questions: questions,
+                blockers: blockers);
+        }
+        return blockers;
+    }
+
+    private static void AddRandomSelectionBlockers(
+        RandomQuestionCount count,
+        List<PlannedQuestion> questions,
+        List<ApplyBlocker> blockers)
+    {
+        if (questions.Any(question => !question.IsImported))
+        {
+            blockers.Add(new ApplyBlocker(
+                Kind: ApplyBlockerKind.RandomSelectionWithReusedQuestions,
+                Message: "Random selection draws only from new categories; it cannot reuse skipped questions."));
+        }
+        var categorySizes = questions
+            .Where(question => question.IsImported)
+            .GroupBy(question => question.Category.Value, CategoryPaths.Comparer);
+        foreach (var category in categorySizes)
+        {
+            var size = category.Count();
+            if (size >= count.Value)
+            {
+                continue;
+            }
+            blockers.Add(new ApplyBlocker(
+                Kind: ApplyBlockerKind.NotEnoughQuestionsForRandomSelection,
+                Message: $"Category '{category.Key}' has {size} question(s); cannot draw {count.Value} at random."));
+        }
+    }
+
+    private static string FreshQuizTitle(string title, IReadOnlyList<ExistingQuiz> quizzes)
+    {
+        for (var copyNumber = 2; copyNumber <= MaximumCopyNumber; copyNumber++)
+        {
+            var candidate = CopyName(name: title, copyNumber: copyNumber);
+            if (!quizzes.Any(quiz => TitlesEqual(first: quiz.Title, second: candidate)))
+            {
+                return candidate;
+            }
+        }
+        throw new FreshNameUnavailableException(title);
+    }
+
+    private static string CopyName(string name, int copyNumber)
+    {
+        return string.Create(CultureInfo.InvariantCulture, $"{name} ({copyNumber})");
+    }
+
+    private static bool TitlesEqual(string first, string second)
+    {
+        var firstTrimmed = first.Trim();
+        var secondTrimmed = second.Trim();
+        return string.Equals(firstTrimmed, secondTrimmed, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string DescribeQuiz(ExistingQuiz quiz)
+    {
+        var editability = quiz.Editability switch
+        {
+            QuizEditability.LockedByAttempts => "locked by student attempts",
+            QuizEditability.Editable => "no attempts yet",
+            _ => "not inspected",
+        };
+        return $"'{quiz.Title}' (cmid {quiz.Id.Value}, {editability})";
+    }
+}
+
+/// <summary>Every "name (n)" copy name up to a sanity limit is already taken.</summary>
+public sealed class FreshNameUnavailableException(string originalName) : InvalidOperationException
+{
+    public string OriginalName { get; } = originalName;
+
+    public override string Message
+    {
+        get
+        {
+            const string SelectorHint =
+                "For categories, check that the quiz's CategoryPathSelector places Question Sets inside the base category.";
+            return $"Could not find a free copy name for '{OriginalName}'. {SelectorHint}";
+        }
+    }
+}

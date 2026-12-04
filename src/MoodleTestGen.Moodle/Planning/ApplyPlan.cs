@@ -1,0 +1,159 @@
+using System.Globalization;
+
+namespace MoodleTestGen.Moodle;
+
+/// <summary>What <c>moodle apply</c> should create for one language of a Quiz.</summary>
+public sealed record MoodleApplyRequest
+{
+    public required Quiz Quiz { get; init; }
+    public required Language Language { get; init; }
+    public required MoodleCourseId CourseId { get; init; }
+    public required string QuizTitle { get; init; }
+    public MoodleQuizSettings Settings { get; init; } = new();
+    public ConflictPolicy ConflictPolicy { get; init; } = ConflictPolicy.AbortOnAnyConflict;
+
+    /// <summary>The Quiz name, followed by the language for multilingual quizzes.</summary>
+    public static string DefaultQuizTitle(Quiz quiz, Language language)
+    {
+        if (quiz.Languages.Count == 1)
+        {
+            return quiz.Name;
+        }
+        var languageCode = language.ToString().ToUpperInvariant();
+        return string.Create(CultureInfo.InvariantCulture, $"{quiz.Name} ({languageCode})");
+    }
+}
+
+/// <summary>The categories and Moodle Quiz title that a request targets before conflicts are resolved.</summary>
+public sealed record ApplyTargets(
+    BaseCategoryPath BaseCategory,
+    IReadOnlyList<SetTarget> Sets,
+    string QuizTitle)
+{
+    /// <summary>Whether <paramref name="path"/> is the base category, below it, or a set category.</summary>
+    public bool Contains(FullCategoryPath path)
+    {
+        var basePath = BaseCategory.Value;
+        if (CategoryPaths.Equal(first: path.Value, second: basePath))
+        {
+            return true;
+        }
+        if (path.Value.StartsWith($"{basePath}/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (Sets.Any(set => CategoryPaths.Equal(first: set.Category.Value, second: path.Value)))
+        {
+            return true;
+        }
+        return false;
+    }
+}
+
+public sealed record SetTarget(QuestionSet Set, FullCategoryPath Category);
+
+/// <summary>A conflict found during preflight, with the resolution the plan applies.</summary>
+public sealed record DetectedConflict(
+    ConflictKind Kind,
+    ConflictResolution Resolution,
+    IReadOnlyList<string> Items);
+
+public enum ApplyBlockerKind
+{
+    /// <summary>A conflict is resolved with <see cref="ConflictResolution.Abort"/>.</summary>
+    ConflictAborted,
+    InvalidSettings,
+    EmptyQuiz,
+    /// <summary>Random selection only draws from the new categories, so it cannot reuse skipped questions.</summary>
+    RandomSelectionWithReusedQuestions,
+    NotEnoughQuestionsForRandomSelection,
+}
+
+public sealed record ApplyBlocker(ApplyBlockerKind Kind, string Message);
+
+public sealed record PlannedQuestion(
+    QuizQuestion Question,
+    FullCategoryPath Category,
+    OptionalMoodleQuestionId ExistingQuestion)
+{
+    public bool IsImported => !ExistingQuestion.HasValue;
+}
+
+/// <summary>A category that does not exist yet. Listed parents first.</summary>
+public sealed record PlannedCategory(FullCategoryPath Path);
+
+/// <summary>The outcome of planning: what to create, and whatever blocks the apply.</summary>
+public sealed record ApplyPlan
+{
+    public required MoodleApplyRequest Request { get; init; }
+    public required PreflightSnapshot Snapshot { get; init; }
+    public required IReadOnlyList<DetectedConflict> Conflicts { get; init; }
+    public required IReadOnlyList<ApplyBlocker> Blockers { get; init; }
+
+    /// <summary>The effective base category, renamed when an existing one is resolved with CreateNew.</summary>
+    public required BaseCategoryPath BaseCategory { get; init; }
+
+    public required IReadOnlyList<PlannedCategory> CategoriesToCreate { get; init; }
+    public required IReadOnlyList<PlannedQuestion> Questions { get; init; }
+
+    /// <summary>The effective Moodle Quiz title, renamed when an existing one is resolved with CreateNew.</summary>
+    public required string QuizTitle { get; init; }
+
+    public bool IsReady => Blockers.Count == 0;
+    public int ImportCount => Questions.Count(question => question.IsImported);
+    public int ReuseCount => Questions.Count - ImportCount;
+
+    /// <summary>The Quiz reduced to imported questions and moved under the effective base category.</summary>
+    public Quiz CreateImportQuiz()
+    {
+        var importedIds = Questions
+            .Where(question => question.IsImported)
+            .Select(question => question.Question.IdNumber)
+            .ToHashSet();
+        var sets = new List<QuestionSet>();
+        foreach (var set in Request.Quiz.QuestionSets)
+        {
+            var questions = set.Questions
+                .Where(question => importedIds.Contains(question.IdNumber))
+                .ToArray();
+            if (questions.Length == 0)
+            {
+                continue;
+            }
+            var importedSet = set with
+            {
+                Questions = questions,
+            };
+            sets.Add(importedSet);
+        }
+        var xmlOptions = Request.Quiz.XmlOptions with
+        {
+            BaseCategory = BaseCategory,
+        };
+        return Request.Quiz with
+        {
+            QuestionSets = sets,
+            XmlOptions = xmlOptions,
+        };
+    }
+
+    /// <summary>The distinct categories that the Moodle Quiz draws questions from, in Quiz order.</summary>
+    public IReadOnlyList<FullCategoryPath> QuestionCategories()
+    {
+        return Questions
+            .Select(question => question.Category)
+            .Distinct()
+            .ToArray();
+    }
+}
+
+internal static class CategoryPaths
+{
+    /// <summary>
+    /// Category names are compared case-insensitively: on MySQL, Moodle's import matches
+    /// existing category names case-insensitively, so treating them as distinct is unsafe.
+    /// </summary>
+    public static readonly StringComparer Comparer = StringComparer.OrdinalIgnoreCase;
+
+    public static bool Equal(string first, string second) => Comparer.Equals(first, second);
+}
