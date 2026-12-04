@@ -101,3 +101,27 @@ test("renders template and normalizes embedded OOXML runs", (t) => {
     assert.match(documentXml, /<w:b\/>/);
     assert.match(documentXml, /<w:i\/>/);
 });
+
+test("replaces a symlink at the output path instead of writing through it", (t) => {
+    if (process.platform === "win32") {
+        t.skip("symlinks need privileges on Windows");
+        return;
+    }
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "moodletestgen-js-test-"));
+    t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+    const templatePath = path.join(tempDir, "template.docx");
+    const victimPath = path.join(tempDir, "victim.txt");
+    const outputPath = path.join(tempDir, "output.docx");
+    fs.writeFileSync(templatePath, createSyntheticDocxBuffer());
+    fs.writeFileSync(victimPath, "precious");
+    fs.symlinkSync(victimPath, outputPath);
+
+    const result = runCli(["-i", templatePath, "-o", outputPath], JSON.stringify({ title: "T", rich: "R" }));
+    assert.equal(result.status, 0, result.stderr);
+
+    assert.equal(fs.readFileSync(victimPath, "utf8"), "precious");
+    assert.equal(fs.lstatSync(outputPath).isSymbolicLink(), false);
+    assert.match(new PizZip(fs.readFileSync(outputPath)).file("word/document.xml").asText(), /T/);
+    assert.deepEqual(fs.readdirSync(tempDir).sort(), ["output.docx", "template.docx", "victim.txt"]);
+});

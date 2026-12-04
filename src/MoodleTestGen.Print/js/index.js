@@ -1,5 +1,6 @@
 import { createReport } from "docx-templates";
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { normalizeDocxOoxml } from "./normalize-ooxml.js";
@@ -70,6 +71,31 @@ function parseCliArgs(args) {
     };
 }
 
+/**
+ * Writes the file by renaming a fully written temporary file over the destination.
+ * Unlike writing in place, this replaces a symlink at the destination instead of following
+ * and truncating its target, and never leaves a half-written destination behind.
+ */
+function writeFileReplacing(destination, contents) {
+    const temporary = path.join(
+        path.dirname(destination),
+        `.${path.basename(destination)}.${crypto.randomBytes(8).toString("hex")}.tmp`,
+    );
+    const descriptor = fs.openSync(temporary, "wx");
+    try {
+        try {
+            fs.writeSync(descriptor, contents);
+            fs.fsyncSync(descriptor);
+        } finally {
+            fs.closeSync(descriptor);
+        }
+        fs.renameSync(temporary, destination);
+    } catch (error) {
+        fs.rmSync(temporary, { force: true });
+        throw error;
+    }
+}
+
 async function readStdinUtf8() {
     process.stdin.setEncoding("utf8");
     let data = "";
@@ -105,7 +131,7 @@ async function main() {
             noSandbox: true,
         });
         const normalizedReport = normalizeDocxOoxml(report);
-        fs.writeFileSync(outputPath, normalizedReport);
+        writeFileReplacing(outputPath, normalizedReport);
     } catch (error) {
         console.error("An error occurred during document generation:");
         console.error(error);
