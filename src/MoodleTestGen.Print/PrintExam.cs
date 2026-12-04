@@ -161,7 +161,8 @@ public sealed class PrintExamPipeline<TModel>(PrintExamOptions options, Func<Pri
         var outputs = new List<DocxPdfFile>();
         foreach (var variant in options.VariantSplitter.Split(quiz))
         {
-            var stem = $"{quiz.Name}-variant-{variant.Index + 1}";
+            var quizName = new QuizName(quiz.Name);
+            var stem = $"{quizName}-variant-{variant.Index + 1}";
             var docxFileName = $"{stem}.docx";
             var docxPath = Path.Combine(path1: outputDirectory, path2: docxFileName);
             var context = new PrintExamContext(

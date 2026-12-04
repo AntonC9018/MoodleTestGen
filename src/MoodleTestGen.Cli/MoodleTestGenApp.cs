@@ -46,15 +46,9 @@ public sealed class MoodleTestGenApp
     public MoodleTestGenApp AddQuiz(string name, Action<QuizBuilder> configure)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        var containsInvalidFileNameCharacter = name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
-            || name.Any(character => character < ' ' || "<>:\"/\\|?*".Contains(character));
-        if (containsInvalidFileNameCharacter)
+        if (!QuizName.IsValid(name))
         {
-            throw new ArgumentException("Quiz name must be a valid file name.", nameof(name));
-        }
-        if (name.Contains('/') || name.Contains('\\'))
-        {
-            throw new ArgumentException("Quiz name must not contain path separators.", nameof(name));
+            throw new ArgumentException("Quiz name must be a valid file name without path separators.", nameof(name));
         }
         if (_quizzes.Any(quiz => string.Equals(quiz.Name, name, StringComparison.Ordinal)))
         {
