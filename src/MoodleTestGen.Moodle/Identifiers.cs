@@ -60,3 +60,16 @@ public readonly record struct MoodleCategoryRef(MoodleCategoryId Category, Moodl
         return new(Category: categoryId, Context: contextId);
     }
 }
+
+/// <summary>The number of a course section; <c>0</c> is the section at the top of the course page.</summary>
+[Wrapper]
+public readonly partial record struct MoodleCourseSection(int Value)
+{
+    public int Value { get; } = Validate(Value);
+
+    private static int Validate(int value)
+    {
+        Debug.Assert(value >= 0, "Course section numbers start at 0.");
+        return value;
+    }
+}

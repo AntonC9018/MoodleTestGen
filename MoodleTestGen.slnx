@@ -8,5 +8,6 @@
   <Project Path="tests/MoodleTestGen.Tests/MoodleTestGen.Tests.csproj" />
   <Project Path="tests/MoodleTestGen.Print.Tests/MoodleTestGen.Print.Tests.csproj" />
   <Project Path="tests/MoodleTestGen.Cli.Tests/MoodleTestGen.Cli.Tests.csproj" />
+  <Project Path="tests/MoodleTestGen.Moodle.IntegrationTests/MoodleTestGen.Moodle.IntegrationTests.csproj" />
   <Project Path="samples/MoodleTestGen.Sample/MoodleTestGen.Sample.csproj" />
 </Solution>

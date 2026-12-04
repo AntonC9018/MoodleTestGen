@@ -336,7 +336,8 @@ public static class ApplyPlanner
         return string.Create(CultureInfo.InvariantCulture, $"{name} ({copyNumber})");
     }
 
-    private static bool TitlesEqual(string first, string second)
+    /// <summary>Moodle Quiz titles match after trimming, ignoring case.</summary>
+    internal static bool TitlesEqual(string first, string second)
     {
         var firstTrimmed = first.Trim();
         var secondTrimmed = second.Trim();

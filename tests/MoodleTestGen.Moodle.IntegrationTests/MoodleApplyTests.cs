@@ -1,0 +1,265 @@
+using Anton.Utilities;
+using MoodleTestGen.Moodle.Browser;
+
+namespace MoodleTestGen.Moodle.IntegrationTests;
+
+/// <summary>
+/// End-to-end runs against a disposable Moodle (build/moodle-docker). Every test uses a unique
+/// category and quiz name, so the tests can run repeatedly against the same site.
+/// </summary>
+public sealed class MoodleApplyTests
+{
+    private static readonly ConflictPolicy ReusePolicy = ConflictPolicy.AbortOnAnyConflict
+        .With(ConflictKind.ExistingCategory, ConflictResolution.CreateNew)
+        .With(ConflictKind.DuplicateQuestions, ConflictResolution.Skip)
+        .With(ConflictKind.ExistingQuiz, ConflictResolution.CreateNew);
+
+    [MoodleDockerFact]
+    public async Task DryRunPlansWithoutChangingMoodle()
+    {
+        using var directory = new TestDirectory();
+        await using var applier = await MoodleQuizApplier.ConnectAsync(MoodleDockerEnvironment.Options(directory));
+        var request = CreateRequest(UniqueName("DryRun"), setCount: 2, questionsPerSet: 2);
+
+        var plan = await applier.PlanAsync(request);
+        var report = ApplyPlanReport.Render(plan);
+        var again = await applier.PlanAsync(request);
+
+        Assert.True(plan.IsReady, report);
+        Assert.Empty(plan.Conflicts);
+        Assert.Equal(expected: 4, actual: plan.ImportCount);
+        Assert.Contains(plan.CategoriesToCreate, category => category.Path.Value == request.Quiz.XmlOptions.BaseCategory.Value);
+        Assert.Equal(expected: plan.Snapshot.Categories.Count, actual: again.Snapshot.Categories.Count);
+        Assert.Equal(expected: plan.Snapshot.Quizzes.Count, actual: again.Snapshot.Quizzes.Count);
+    }
+
+    [MoodleDockerFact]
+    public async Task ApplyCreatesQuizThenRerunsAreBlockedOrReuseQuestions()
+    {
+        using var directory = new TestDirectory();
+        await using var applier = await MoodleQuizApplier.ConnectAsync(MoodleDockerEnvironment.Options(directory));
+        var request = CreateRequest(UniqueName("Apply"), setCount: 2, questionsPerSet: 2) with
+        {
+            Settings = DetailedSettings(),
+        };
+
+        var plan = await applier.PlanAsync(request);
+        Assert.True(plan.IsReady, ApplyPlanReport.Render(plan));
+        var result = await applier.ApplyAsync(plan);
+
+        Assert.Equal(expected: 4, actual: result.QuizSlots);
+        Assert.Equal(expected: 4, actual: result.ImportedQuestions);
+        await AssertSettingsAsync(applier, result.QuizId);
+
+        var rerun = await applier.PlanAsync(request);
+        Assert.False(rerun.IsReady);
+        var conflictKinds = rerun.Conflicts.Select(conflict => conflict.Kind).ToArray();
+        Assert.Equal(
+            expected: [ConflictKind.ExistingCategory, ConflictKind.DuplicateQuestions, ConflictKind.ExistingQuiz],
+            actual: conflictKinds);
+        var existingQuiz = rerun.Snapshot.Quizzes.Single(quiz => quiz.Id == result.QuizId);
+        Assert.Equal(expected: QuizEditability.Editable, actual: existingQuiz.Editability);
+
+        var reuseRequest = request with
+        {
+            ConflictPolicy = ReusePolicy,
+        };
+        var reusePlan = await applier.PlanAsync(reuseRequest);
+        Assert.True(reusePlan.IsReady, ApplyPlanReport.Render(reusePlan));
+        Assert.Equal(expected: 0, actual: reusePlan.ImportCount);
+        Assert.Equal(expected: 4, actual: reusePlan.ReuseCount);
+        Assert.Equal(expected: $"{request.QuizTitle} (2)", actual: reusePlan.QuizTitle);
+        var reuseResult = await applier.ApplyAsync(reusePlan);
+        Assert.Equal(expected: 4, actual: reuseResult.QuizSlots);
+    }
+
+    [MoodleDockerFact]
+    public async Task ApplyAddsRandomQuestionsPerSubcategory()
+    {
+        using var directory = new TestDirectory();
+        await using var applier = await MoodleQuizApplier.ConnectAsync(MoodleDockerEnvironment.Options(directory));
+        var settings = new MoodleQuizSettings
+        {
+            RandomQuestionsPerCategory = new RandomQuestionCount(2),
+        };
+        var request = CreateRequest(UniqueName("Random"), setCount: 2, questionsPerSet: 3, subcategories: true) with
+        {
+            Settings = settings,
+        };
+
+        var plan = await applier.PlanAsync(request);
+        Assert.True(plan.IsReady, ApplyPlanReport.Render(plan));
+        Assert.Equal(expected: 3, actual: plan.CategoriesToCreate.Count);
+        var result = await applier.ApplyAsync(plan);
+
+        Assert.Equal(expected: 4, actual: result.QuizSlots);
+    }
+
+    [MoodleDockerFact]
+    public async Task PasswordSignInSavesStorageStateForLaterRuns()
+    {
+        using var directory = new TestDirectory();
+        var withPassword = MoodleDockerEnvironment.Options(directory);
+        await using (var _ = await MoodleQuizApplier.ConnectAsync(withPassword))
+        {
+        }
+        Assert.True(File.Exists(withPassword.StorageStatePath));
+        if (!OperatingSystem.IsWindows())
+        {
+            var mode = File.GetUnixFileMode(withPassword.StorageStatePath);
+            Assert.Equal(expected: UnixFileMode.UserRead | UnixFileMode.UserWrite, actual: mode);
+        }
+
+        var withoutPassword = MoodleDockerEnvironment.Options(directory, withPassword: false);
+        await using var applier = await MoodleQuizApplier.ConnectAsync(withoutPassword);
+        var config = await applier.Session.ReadConfigAsync();
+        Assert.True(config.UserId > 0);
+    }
+
+    [MoodleDockerFact]
+    public async Task MissingSessionWithoutPasswordFailsBeforeAnyChange()
+    {
+        using var directory = new TestDirectory();
+        var options = MoodleDockerEnvironment.Options(directory, withPassword: false);
+
+        var error = await Assert.ThrowsAsync<MoodleApplyException>(() => MoodleQuizApplier.ConnectAsync(options));
+
+        Assert.Equal(expected: MoodleApplyStep.Connect, actual: error.Step);
+        Assert.False(error.MoodleMayBeChanged);
+        var cause = Assert.IsType<MoodleAutomationException>(error.InnerException);
+        Assert.Equal(expected: MoodleProblem.NotSignedIn, actual: cause.Problem);
+    }
+
+    [MoodleDockerFact]
+    public async Task FailureWritesRedactedDiagnosticsBundle()
+    {
+        using var directory = new TestDirectory();
+        await using var applier = await MoodleQuizApplier.ConnectAsync(MoodleDockerEnvironment.Options(directory));
+        var request = CreateRequest(UniqueName("Missing"), setCount: 1, questionsPerSet: 1) with
+        {
+            CourseId = new MoodleCourseId(987654),
+        };
+
+        var error = await Assert.ThrowsAsync<MoodleApplyException>(() => applier.PlanAsync(request));
+
+        Assert.Equal(expected: MoodleApplyStep.ReadCategories, actual: error.Step);
+        Assert.False(error.MoodleMayBeChanged);
+        Assert.True(error.HasDiagnostics);
+        foreach (var file in new[] { "page.png", "page.html", "trace.zip", "diagnostics.json" })
+        {
+            var path = Path.Combine(error.DiagnosticsDirectory, file);
+            Assert.True(File.Exists(path), file);
+        }
+        var html = await File.ReadAllTextAsync(Path.Combine(error.DiagnosticsDirectory, "page.html"));
+        Assert.DoesNotMatch(expectedRegexPattern: "sesskey\":\"(?!REDACTED)", actualString: html);
+    }
+
+    private static string UniqueName(string prefix) => $"IT {prefix} {Guid.NewGuid():N}"[..20];
+
+    private static MoodleApplyRequest CreateRequest(
+        string name,
+        int setCount,
+        int questionsPerSet,
+        bool subcategories = false)
+    {
+        var builder = new QuizBuilder();
+        builder.Languages(Language.En);
+        builder.XmlOptions(options =>
+        {
+            options.BaseCategory = new BaseCategoryPath(name);
+            if (subcategories)
+            {
+                options.CategoryPathSelector = CategoryPathSelectors.SubcategoryPerSet;
+            }
+        });
+        for (var set = 0; set < setCount; set++)
+        {
+            var setName = $"Set{set + 1}";
+            var first = set + 1;
+            builder.QuestionSet(setName, questions =>
+            {
+                for (var second = 1; second <= questionsPerSet; second++)
+                {
+                    AddSumQuestion(questions, first: first, second: second);
+                }
+            });
+        }
+        var quiz = builder.Build(name);
+        return new MoodleApplyRequest
+        {
+            Quiz = quiz,
+            Language = Language.En,
+            CourseId = MoodleDockerEnvironment.CourseId,
+            QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, Language.En),
+        };
+    }
+
+    private static void AddSumQuestion(QuestionSetBuilder questions, int first, int second)
+    {
+        var sum = first + second;
+        void Configure(MultiChoiceBuilder question)
+        {
+            question.Name($"sum{first}x{second}");
+            question.Question(text => text.Text($"What is {first} + {second}?"));
+            question.Answer(answer => answer.Text($"{sum}").Correct());
+            question.Answer(answer => answer.Text($"{sum + 1}").Wrong());
+        }
+        questions.MultiChoice(Configure);
+    }
+
+    private static MoodleQuizSettings DetailedSettings()
+    {
+        var review = OneForEach.Enum<ReviewTime>()
+            .CreateArray<EnumBitArray<ReviewItem>>();
+        review[ReviewTime.Immediately] = new EnumBitArray<ReviewItem>(ReviewItem.Attempt, ReviewItem.Marks, ReviewItem.MaxMarks);
+        review[ReviewTime.Closed] = new EnumBitArray<ReviewItem>(ReviewItem.Attempt, ReviewItem.RightAnswer);
+        var openTime = new DateTime(year: 2030, month: 1, day: 15, hour: 9, minute: 30, second: 0);
+        var closeTime = new DateTime(year: 2030, month: 1, day: 15, hour: 11, minute: 0, second: 0);
+        return new MoodleQuizSettings
+        {
+            TimeLimit = new QuizTimeLimit(TimeSpan.FromMinutes(45)),
+            OpenTime = new MoodleWallClockTime(openTime),
+            CloseTime = new MoodleWallClockTime(closeTime),
+            Attempts = new QuizAttemptLimit(2),
+            GradeMethod = QuizGradeMethod.Average,
+            ShuffleAnswers = false,
+            ShuffleQuestions = true,
+            MaximumGrade = new QuizMaximumGrade(20m),
+            ReviewOptions = new QuizReviewOptions(review),
+        };
+    }
+
+    private static async Task AssertSettingsAsync(MoodleQuizApplier applier, MoodleCourseModuleId quiz)
+    {
+        var session = applier.Session;
+        await session.GotoAsync(
+            relativeUrl: $"course/modedit.php?update={quiz.Value}",
+            expectedPageId: MoodleSelectors.PageIds.QuizForm);
+        var page = session.Page;
+        async Task<string> ValueAsync(string selector)
+        {
+            var field = page.Locator(selector);
+            return await field.InputValueAsync();
+        }
+
+        Assert.Equal(expected: "45", actual: await ValueAsync("#id_timelimit_number"));
+        Assert.Equal(expected: "60", actual: await ValueAsync("#id_timelimit_timeunit"));
+        Assert.Equal(expected: "15", actual: await ValueAsync("#id_timeopen_day"));
+        Assert.Equal(expected: "9", actual: await ValueAsync("#id_timeopen_hour"));
+        Assert.Equal(expected: "30", actual: await ValueAsync("#id_timeopen_minute"));
+        Assert.Equal(expected: "11", actual: await ValueAsync("#id_timeclose_hour"));
+        Assert.Equal(expected: "2", actual: await ValueAsync("#id_attempts"));
+        Assert.Equal(expected: "2", actual: await ValueAsync("#id_grademethod"));
+        Assert.Equal(expected: "0", actual: await ValueAsync("#id_shuffleanswers"));
+        Assert.True(await page.Locator("#id_marksimmediately").IsCheckedAsync());
+        Assert.False(await page.Locator("#id_correctnessimmediately").IsCheckedAsync());
+        Assert.True(await page.Locator("#id_rightanswerclosed").IsCheckedAsync());
+        Assert.False(await page.Locator("#id_attemptopen").IsCheckedAsync());
+
+        await session.GotoAsync(relativeUrl: $"mod/quiz/edit.php?cmid={quiz.Value}", expectedPageId: MoodleSelectors.PageIds.QuizEdit);
+        var shuffle = page.Locator(MoodleSelectors.QuizEdit.ShuffleQuestions).First;
+        Assert.True(await shuffle.IsCheckedAsync());
+        var maximumGrade = await ValueAsync(MoodleSelectors.QuizEdit.MaximumGrade);
+        Assert.Equal(expected: 20m, actual: decimal.Parse(maximumGrade, System.Globalization.CultureInfo.InvariantCulture));
+    }
+}

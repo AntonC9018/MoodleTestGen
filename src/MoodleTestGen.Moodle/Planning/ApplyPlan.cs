@@ -9,6 +9,10 @@ public sealed record MoodleApplyRequest
     public required Language Language { get; init; }
     public required MoodleCourseId CourseId { get; init; }
     public required string QuizTitle { get; init; }
+
+    /// <summary>The course section that receives the new Moodle Quiz.</summary>
+    public MoodleCourseSection Section { get; init; }
+
     public MoodleQuizSettings Settings { get; init; } = new();
     public ConflictPolicy ConflictPolicy { get; init; } = ConflictPolicy.AbortOnAnyConflict;
 
