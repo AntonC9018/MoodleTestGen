@@ -213,6 +213,58 @@ public sealed class PrintTests
         }
     }
 
+    [Fact]
+    public async Task LibreOfficeConvertsInputsSharingABaseName()
+    {
+        var soffice = FindExecutable(name: "soffice");
+        if (soffice is null)
+        {
+            throw Xunit.Sdk.SkipException.ForSkip("soffice is not on PATH.");
+        }
+        var directoryName = $"print-collision-{Guid.NewGuid():N}";
+        var directory = Path.Combine(path1: Path.GetTempPath(), path2: directoryName);
+        var firstDirectory = Path.Combine(path1: directory, path2: "first");
+        var secondDirectory = Path.Combine(path1: directory, path2: "second");
+        Directory.CreateDirectory(firstDirectory);
+        Directory.CreateDirectory(secondDirectory);
+        try
+        {
+            var quiz = CreateQuiz();
+            var variant = SingleVariantFor(quiz);
+            var duration = TimeSpan.FromMinutes(value: 45);
+            var context = new PrintExamContext(
+                Quiz: quiz,
+                Variant: variant,
+                Language: Language.En,
+                Duration: duration,
+                GradingScale: OptionalGradingScale.Null);
+            var model = DefaultPrintExamModelMapper.Map(context);
+            var firstDocx = Path.Combine(path1: firstDirectory, path2: "sample.docx");
+            await DocxTemplateRenderer.RenderAsync(
+                templatePath: PrintTemplates.GetSampleTemplatePath(),
+                outputPath: firstDocx,
+                model: model);
+            var secondDocx = Path.Combine(path1: secondDirectory, path2: "sample.docx");
+            File.Copy(sourceFileName: firstDocx, destFileName: secondDocx);
+            var firstPdf = Path.Combine(path1: firstDirectory, path2: "sample.pdf");
+            var secondPdf = Path.Combine(path1: secondDirectory, path2: "sample.pdf");
+            await using var converter = await DocxPdfConversion.CreateDefaultAsync(libreOfficePath: soffice);
+            var firstFile = new DocxPdfFile(InputPath: firstDocx, OutputPath: firstPdf);
+            var secondFile = new DocxPdfFile(InputPath: secondDocx, OutputPath: secondPdf);
+            var batch = new DocxPdfBatch(Files: [firstFile, secondFile]);
+            await converter.ConvertAsync(batch);
+
+            var firstLength = new FileInfo(firstPdf).Length;
+            var secondLength = new FileInfo(secondPdf).Length;
+            Assert.True(firstLength > 0);
+            Assert.True(secondLength > 0);
+        }
+        finally
+        {
+            Directory.Delete(path: directory, recursive: true);
+        }
+    }
+
     private static string? FindExecutable(string name)
     {
         var path = Environment.GetEnvironmentVariable("PATH") ?? "";

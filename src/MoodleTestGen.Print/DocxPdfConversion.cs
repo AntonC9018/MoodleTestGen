@@ -19,9 +19,8 @@ public static class DocxPdfConversion
         string? libreOfficePath = null,
         CancellationToken cancellationToken = default)
     {
-        var libreOfficeExecutable = libreOfficePath ?? "soffice";
         var resolvedLibreOffice = FindExecutable(
-            executablePath: libreOfficeExecutable,
+            executablePath: libreOfficePath,
             pathExecutable: "soffice");
         cancellationToken.ThrowIfCancellationRequested();
         if (OperatingSystem.IsWindows())
@@ -78,6 +77,8 @@ public static class DocxPdfConversion
         }
     }
 
+    private const string MacOsLibreOfficeBundlePath = "/Applications/LibreOffice.app/Contents/MacOS/soffice";
+
     private static string? FindExecutable(string? executablePath, string pathExecutable)
     {
         if (!string.IsNullOrWhiteSpace(executablePath))
@@ -87,21 +88,45 @@ public static class DocxPdfConversion
                 return Path.GetFullPath(executablePath);
             }
         }
-        var candidate = pathExecutable;
-        if (OperatingSystem.IsMacOS() && pathExecutable == "soffice")
-        {
-            candidate = "/Applications/LibreOffice.app/Contents/MacOS/soffice";
-        }
+        var fileNames = ExecutableFileNames(pathExecutable).ToArray();
         var path = Environment.GetEnvironmentVariable("PATH") ?? "";
-        foreach (var directory in path.Split(Path.PathSeparator))
+        foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
-            var fullPath = Path.Combine(directory, candidate);
-            if (File.Exists(fullPath))
+            foreach (var fileName in fileNames)
             {
-                return fullPath;
+                var fullPath = Path.Combine(directory, fileName);
+                if (File.Exists(fullPath))
+                {
+                    return fullPath;
+                }
+            }
+        }
+        var isMacOsLibreOffice = OperatingSystem.IsMacOS() && pathExecutable == "soffice";
+        if (isMacOsLibreOffice)
+        {
+            if (File.Exists(MacOsLibreOfficeBundlePath))
+            {
+                return MacOsLibreOfficeBundlePath;
             }
         }
         return null;
+    }
+
+    private static IEnumerable<string> ExecutableFileNames(string name)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            yield return name;
+            yield break;
+        }
+        var extensions = (Environment.GetEnvironmentVariable("PATHEXT") ?? "")
+            .Split(';', StringSplitOptions.RemoveEmptyEntries)
+            .Prepend(".exe")
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (var extension in extensions)
+        {
+            yield return $"{name}{extension}";
+        }
     }
 
     private sealed class LibreOfficePdfConverter(string executablePath) : IDocxPdfConverter
@@ -115,17 +140,30 @@ public static class DocxPdfConversion
 
             foreach (var files in Chunk(batch))
             {
-                var temporaryId = Guid.NewGuid().ToString("N");
-                var temporaryDirectoryName = $"moodletestgen-print-{temporaryId}";
-                var temporaryOutputDirectory = Path.Combine(
-                    path1: Path.GetTempPath(),
-                    path2: temporaryDirectoryName);
-                Directory.CreateDirectory(temporaryOutputDirectory);
+                await ConvertChunkAsync(files, cancellationToken);
+            }
+        }
+
+        private async Task ConvertChunkAsync(DocxPdfFile[] files, CancellationToken cancellationToken)
+        {
+            var stagingDirectoryName = $"moodletestgen-print-{Guid.NewGuid():N}";
+            var stagingDirectory = Path.Combine(path1: Path.GetTempPath(), path2: stagingDirectoryName);
+            Directory.CreateDirectory(stagingDirectory);
+            try
+            {
                 foreach (var file in files)
                 {
                     var outputPath = Path.GetFullPath(file.OutputPath);
                     var outputDirectory = Path.GetDirectoryName(outputPath)!;
                     Directory.CreateDirectory(outputDirectory);
+                }
+                // Inputs are staged under unique names so equal base names cannot collide.
+                var stagedInputs = new string[files.Length];
+                for (var index = 0; index < files.Length; index++)
+                {
+                    var stagedPath = Path.Combine(stagingDirectory, $"{index}.docx");
+                    File.Copy(sourceFileName: files[index].InputPath, destFileName: stagedPath);
+                    stagedInputs[index] = stagedPath;
                 }
                 var startInfo = new ProcessStartInfo
                 {
@@ -138,38 +176,31 @@ public static class DocxPdfConversion
                 startInfo.ArgumentList.Add("--convert-to");
                 startInfo.ArgumentList.Add("pdf");
                 startInfo.ArgumentList.Add("--outdir");
-                startInfo.ArgumentList.Add(temporaryOutputDirectory);
-                foreach (var file in files)
+                startInfo.ArgumentList.Add(stagingDirectory);
+                foreach (var stagedInput in stagedInputs)
                 {
-                    startInfo.ArgumentList.Add(Path.GetFullPath(file.InputPath));
+                    startInfo.ArgumentList.Add(stagedInput);
                 }
-                try
+                var result = await ProcessRunner.RunAsync(
+                    startInfo: startInfo,
+                    writeInputAsync: null,
+                    cancellationToken: cancellationToken);
+                if (result.ExitCode != 0)
                 {
-                    using var process = Process.Start(startInfo)!;
-                    var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
-                    await process.StandardOutput.ReadToEndAsync(cancellationToken);
-                    await process.WaitForExitAsync(cancellationToken);
-                    if (process.ExitCode != 0)
-                    {
-                        var errorOutput = await errorTask;
-                        throw new InvalidOperationException(
-                            "LibreOffice PDF conversion failed.",
-                            new Exception(errorOutput));
-                    }
-                    foreach (var file in files)
-                    {
-                        var inputFileName = Path.GetFileName(file.InputPath);
-                        var producedFileName = Path.ChangeExtension(path: inputFileName, extension: ".pdf");
-                        var producedPath = Path.Combine(
-                            path1: temporaryOutputDirectory,
-                            path2: producedFileName);
-                        File.Move(sourceFileName: producedPath, destFileName: file.OutputPath, overwrite: true);
-                    }
+                    throw new InvalidOperationException(
+                        "LibreOffice PDF conversion failed.",
+                        new Exception(result.StandardError));
                 }
-                finally
+                for (var index = 0; index < files.Length; index++)
                 {
-                    Directory.Delete(path: temporaryOutputDirectory, recursive: true);
+                    var producedPath = Path.ChangeExtension(path: stagedInputs[index], extension: ".pdf");
+                    var finalPath = Path.GetFullPath(files[index].OutputPath);
+                    File.Move(sourceFileName: producedPath, destFileName: finalPath, overwrite: true);
                 }
+            }
+            finally
+            {
+                Directory.Delete(path: stagingDirectory, recursive: true);
             }
         }
 
@@ -195,6 +226,10 @@ public static class DocxPdfConversion
                 try
                 {
                     await fallback.ConvertAsync(batch, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
                 }
                 catch (Exception fallbackException)
                 {
