@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="../MoodleTestGen/MoodleTestGen.csproj" />
     <ProjectReference Include="../MoodleTestGen.Abstractions/MoodleTestGen.Abstractions.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     <PackageReference Include="Anton.Utilities.Wrappers" Version="$(AntonUtilitiesVersion)" />
     <PackageReference Include="Anton.Utilities.RichText.Docx" Version="$(AntonUtilitiesVersion)" />
   </ItemGroup>

@@ -266,6 +266,26 @@ public sealed class PrintTests
     }
 
     [Fact]
+    public async Task FallbackConverterLogsPrimaryFailureWhenFallbackSucceeds()
+    {
+        var logger = new RecordingLogger();
+        var primaryFailure = new InvalidOperationException("word failed");
+        await using var primary = new FakePdfConverter(failure: primaryFailure);
+        await using var fallback = new FakePdfConverter(failure: null);
+        await using var converter = new DocxPdfConversion.FallbackPdfConverter(
+            primary: primary,
+            fallback: fallback,
+            logger: logger);
+
+        await converter.ConvertAsync(new DocxPdfBatch(Files: []));
+
+        Assert.Equal(expected: 1, actual: fallback.CallCount);
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal(expected: Microsoft.Extensions.Logging.LogLevel.Warning, actual: entry.Level);
+        Assert.Same(expected: primaryFailure, actual: entry.Exception);
+    }
+
+    [Fact]
     public void LibreOfficeBatchChunkingHandlesEmptyAndMoreThanTwoHundredFiles()
     {
         var emptyBatch = new DocxPdfBatch(Files: Array.Empty<DocxPdfFile>());
@@ -416,6 +436,44 @@ public sealed class PrintTests
         finally
         {
             Directory.Delete(path: directory, recursive: true);
+        }
+    }
+
+    private sealed class FakePdfConverter(Exception? failure) : IDocxPdfConverter
+    {
+        public int CallCount { get; private set; }
+
+        public Task ConvertAsync(DocxPdfBatch batch, CancellationToken cancellationToken = default)
+        {
+            CallCount++;
+            if (failure is null)
+            {
+                return Task.CompletedTask;
+            }
+            return Task.FromException(failure);
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private readonly record struct LogEntry(Microsoft.Extensions.Logging.LogLevel Level, Exception? Exception);
+
+    private sealed class RecordingLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        public List<LogEntry> Entries { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Entries.Add(new LogEntry(Level: logLevel, Exception: exception));
         }
     }
 

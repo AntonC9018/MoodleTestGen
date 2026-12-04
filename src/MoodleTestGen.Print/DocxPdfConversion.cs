@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MoodleTestGen.Print;
 
@@ -16,15 +18,18 @@ public interface IDocxPdfConverter : IAsyncDisposable
 public static class DocxPdfConversion
 {
     /// <param name="processTimeout">The time limit of each LibreOffice run; the default value means 10 minutes.</param>
+    /// <param name="logger">Receives a warning when Word fails and LibreOffice is used as the fallback.</param>
     public static async Task<IDocxPdfConverter> CreateDefaultAsync(
         string? libreOfficePath = null,
         TimeSpan processTimeout = default,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
         var resolvedLibreOffice = FindExecutable(
             executablePath: libreOfficePath,
             pathExecutable: "soffice");
         cancellationToken.ThrowIfCancellationRequested();
+        logger ??= NullLogger.Instance;
         var timeout = ProcessRunner.ResolveTimeout(processTimeout);
         if (OperatingSystem.IsWindows())
         {
@@ -42,7 +47,8 @@ public static class DocxPdfConversion
 #pragma warning restore CA2000
                         var fallbackConverter = new FallbackPdfConverter(
                             primary: wordConverter,
-                            fallback: fallbackLibreOffice);
+                            fallback: fallbackLibreOffice,
+                            logger: logger);
                         fallbackLibreOffice = null;
                         return fallbackConverter;
                     }
@@ -149,9 +155,8 @@ public static class DocxPdfConversion
 
         private async Task ConvertChunkAsync(DocxPdfFile[] files, CancellationToken cancellationToken)
         {
-            var stagingDirectoryName = $"moodletestgen-print-{Guid.NewGuid():N}";
-            var stagingDirectory = Path.Combine(path1: Path.GetTempPath(), path2: stagingDirectoryName);
-            Directory.CreateDirectory(stagingDirectory);
+            // CreateTempSubdirectory creates the directory with mode 0700 on Unix.
+            var stagingDirectory = Directory.CreateTempSubdirectory(prefix: "moodletestgen-print-").FullName;
             try
             {
                 foreach (var file in files)
@@ -168,6 +173,9 @@ public static class DocxPdfConversion
                     File.Copy(sourceFileName: files[index].InputPath, destFileName: stagedPath);
                     stagedInputs[index] = stagedPath;
                 }
+                // A private profile per invocation, so concurrent runs do not share (and lock) the default one.
+                var profileDirectory = Path.Combine(path1: stagingDirectory, path2: "lo-profile");
+                var profileUri = new Uri(profileDirectory).AbsoluteUri;
                 var startInfo = new ProcessStartInfo
                 {
                     FileName = executablePath,
@@ -175,6 +183,7 @@ public static class DocxPdfConversion
                     RedirectStandardError = true,
                     RedirectStandardOutput = true,
                 };
+                startInfo.ArgumentList.Add($"-env:UserInstallation={profileUri}");
                 startInfo.ArgumentList.Add("--headless");
                 startInfo.ArgumentList.Add("--convert-to");
                 startInfo.ArgumentList.Add("pdf");
@@ -211,9 +220,10 @@ public static class DocxPdfConversion
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class FallbackPdfConverter(
+    internal sealed class FallbackPdfConverter(
         IDocxPdfConverter primary,
-        IDocxPdfConverter fallback) : IDocxPdfConverter
+        IDocxPdfConverter fallback,
+        ILogger logger) : IDocxPdfConverter
     {
         public async Task ConvertAsync(DocxPdfBatch batch, CancellationToken cancellationToken = default)
         {
@@ -230,6 +240,9 @@ public static class DocxPdfConversion
                 try
                 {
                     await fallback.ConvertAsync(batch, cancellationToken);
+                    logger.LogWarning(
+                        exception: primaryException,
+                        message: "The primary PDF converter failed; the fallback converter succeeded.");
                 }
                 catch (OperationCanceledException)
                 {
