@@ -1,0 +1,18 @@
+{
+  "name": "moodletestgen-print-docx",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@xmldom/xmldom": "^0.9.12",
+    "docx-templates": "^4.15.0",
+    "pizzip": "^3.2.0"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test"
+  }
+}
