@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using CommandDotNet;
 using Microsoft.Extensions.Configuration;
 using MoodleTestGen;
+using MoodleTestGen.Moodle;
 using MoodleTestGen.Print;
 
 namespace MoodleTestGen.Cli;
@@ -45,6 +46,12 @@ public sealed class MoodleTestGenApp
 
     public MoodleTestGenApp AddQuiz(string name, Action<QuizBuilder> configure)
     {
+        return AddQuiz(name: name, configure: configure, moodleSettings: new MoodleQuizSettings());
+    }
+
+    /// <summary>Registers a quiz together with the settings <c>moodle apply</c> gives the Moodle Quiz.</summary>
+    public MoodleTestGenApp AddQuiz(string name, Action<QuizBuilder> configure, MoodleQuizSettings moodleSettings)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if (!QuizName.IsValid(name))
         {
@@ -57,7 +64,7 @@ public sealed class MoodleTestGenApp
         var builder = new QuizBuilder();
         configure(builder);
         var quiz = builder.Build(name);
-        _quizzes.Add(new RegisteredQuiz(name, quiz));
+        _quizzes.Add(new RegisteredQuiz(Name: name, Quiz: quiz, MoodleSettings: moodleSettings));
         return this;
     }
 
@@ -77,7 +84,14 @@ public sealed class MoodleTestGenApp
             keySelector: quiz => quiz.Name,
             elementSelector: quiz => quiz.Quiz,
             comparer: StringComparer.OrdinalIgnoreCase);
-        var state = new AppState(quizDictionary, _configuration);
+        var moodleSettings = _quizzes.ToDictionary(
+            keySelector: quiz => quiz.Name,
+            elementSelector: quiz => quiz.MoodleSettings,
+            comparer: StringComparer.OrdinalIgnoreCase);
+        var state = new AppState(
+            Quizzes: quizDictionary,
+            MoodleQuizSettings: moodleSettings,
+            Configuration: _configuration);
         var runner = new AppRunner<Commands>();
         runner.UseDependencyResolver(new AppStateResolver(state));
         return runner;
@@ -147,25 +161,36 @@ public sealed class MoodleTestGenApp
             ["--print-template"] = "Print:TemplatePath"
         };
 
-    private sealed record RegisteredQuiz(string Name, Quiz Quiz);
+    private sealed record RegisteredQuiz(string Name, Quiz Quiz, MoodleQuizSettings MoodleSettings);
 
     public sealed record AppState(
         IReadOnlyDictionary<string, Quiz> Quizzes,
+        IReadOnlyDictionary<string, MoodleQuizSettings> MoodleQuizSettings,
         IConfiguration Configuration);
 
     private sealed class AppStateResolver(AppState state) : CommandDotNet.Builders.IDependencyResolver
     {
         public object Resolve(Type type)
         {
-            if (type == typeof(Commands))
+            if (TryResolve(type, out var item))
             {
-                return new Commands(state);
+                return item;
             }
             throw new InvalidOperationException("No service is registered for the requested type.");
         }
 
         public bool TryResolve(Type type, [NotNullWhen(true)] out object? item)
         {
+            if (type == typeof(Commands))
+            {
+                item = new Commands(state);
+                return true;
+            }
+            if (type == typeof(MoodleCommands))
+            {
+                item = new MoodleCommands(state);
+                return true;
+            }
             item = null;
             return false;
         }
@@ -176,6 +201,10 @@ public sealed class MoodleTestGenApp
         private readonly AppState _state;
 
         public Commands(AppState state) => _state = state;
+
+        [Subcommand]
+        public MoodleCommands? Moodle { get; set; }
+
         [Command("list")]
         public void List(IConsole console)
         {
@@ -326,6 +355,9 @@ public sealed class MoodleSettings
     public string? Username { get; set; }
     public string? Password { get; set; }
     public string? StorageStatePath { get; set; }
+    public int? CourseId { get; set; }
+    public string? DiagnosticsDirectory { get; set; }
+    public string? BrowserExecutablePath { get; set; }
 }
 
 public sealed class OutputSettings

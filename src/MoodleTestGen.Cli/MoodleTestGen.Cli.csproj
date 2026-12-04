@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="../MoodleTestGen/MoodleTestGen.csproj" />
     <ProjectReference Include="../MoodleTestGen.Print/MoodleTestGen.Print.csproj" />
+    <ProjectReference Include="../MoodleTestGen.Moodle/MoodleTestGen.Moodle.csproj" />
     <None Include="README.md" Pack="true" PackagePath="/" />
     <PackageReference Include="CommandDotNet" Version="8.1.1" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.0" />

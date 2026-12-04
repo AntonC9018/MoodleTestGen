@@ -95,7 +95,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         var slots = await RunStepAsync(MoodleApplyStep.VerifyQuiz, () => VerifyQuizAsync(plan, quizId));
         await _session.SaveStorageStateAsync();
         var quizPath = string.Create(CultureInfo.InvariantCulture, $"mod/quiz/view.php?id={quizId.Value}");
-        var quizUrl = _session.Resolve(quizPath);
+        var quizUrl = new Uri(_session.Options.BaseUrl, quizPath);
         return new MoodleApplyResult(
             QuizId: quizId,
             QuizUrl: quizUrl,
