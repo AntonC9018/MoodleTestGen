@@ -1,0 +1,273 @@
+using System.IO.Compression;
+using System.Xml.Linq;
+using MoodleTestGen;
+using MoodleTestGen.Print;
+
+namespace MoodleTestGen.Print.Tests;
+
+public sealed class PrintTests
+{
+    [Fact]
+    public void SingleVariantIncludesAllQuestions()
+    {
+        var quiz = CreateQuiz();
+        var variants = new SingleVariant().Split(quiz);
+
+        Assert.Single(variants);
+        Assert.Equal(expected: 3, actual: variants[0].Questions.Count);
+    }
+
+    [Fact]
+    public void RoundRobinByGradeDistributesEachGradeAcrossVariants()
+    {
+        var quiz = CreateQuiz();
+        var variants = new RoundRobinByGrade(variantCount: 2).Split(quiz);
+
+        Assert.Equal(expected: 2, actual: variants.Count);
+        var firstVariantQuestionNames = variants[0].Questions
+            .Select(question => question.Name)
+            .ToArray();
+        var secondVariantQuestionNames = variants[1].Questions
+            .Select(question => question.Name)
+            .ToArray();
+        Assert.Equal(expected: new[] { "a_easy-a", "c_hard-a" }, actual: firstVariantQuestionNames);
+        Assert.Equal(expected: new[] { "b_easy-b" }, actual: secondVariantQuestionNames);
+    }
+
+    [Fact]
+    public void PerQuestionSetProducesOneVariantForEachSet()
+    {
+        var quiz = CreateQuiz();
+        var variants = new PerQuestionSet().Split(quiz);
+
+        Assert.Equal(expected: 2, actual: variants.Count);
+        var firstSetQuestionNames = variants[0].Questions
+            .Select(question => question.Name)
+            .ToArray();
+        Assert.Equal(expected: 2, actual: firstSetQuestionNames.Length);
+        Assert.EndsWith(expectedEndString: "easy-a", actualString: firstSetQuestionNames[0]);
+        Assert.Single(variants[1].Questions);
+    }
+
+    [Fact]
+    public void GradingScaleMapsInclusivePointRanges()
+    {
+        var scale = new GradingScale([
+            new ScoreRelation(Grade: 2, Points: new PointsRange(From: 0, ToInclusive: 4)),
+            new ScoreRelation(Grade: 1, Points: new PointsRange(From: 5, ToInclusive: 10)),
+        ]);
+
+        Assert.Equal(expected: 2, actual: scale.GradeFor(0));
+        Assert.Equal(expected: 1, actual: scale.GradeFor(10));
+        Assert.Null(scale.GradeFor(11));
+    }
+
+    [Fact]
+    public void CachePathUsesXdgCacheHomeOnLinux()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+        var previous = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
+        var expected = Path.Combine(
+            path1: Path.GetTempPath(),
+            path2: "moodle-test-gen-test-cache");
+        try
+        {
+            Environment.SetEnvironmentVariable(variable: "XDG_CACHE_HOME", value: expected);
+            var expectedRelativePath = $"MoodleTestGen{Path.DirectorySeparatorChar}Print";
+            var expectedCachePath = Path.Combine(path1: expected, path2: expectedRelativePath);
+            var actualCachePath = DocxTemplateRenderer.SelectCacheDirectory();
+            Assert.Equal(expected: expectedCachePath, actual: actualCachePath);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable: "XDG_CACHE_HOME", value: previous);
+        }
+    }
+
+    [Fact]
+    public void EmbeddedBundleExtractionIsIdempotent()
+    {
+        var previous = Environment.GetEnvironmentVariable("DOCX_CONVERSION_IMPL_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable(variable: "DOCX_CONVERSION_IMPL_DIR", value: null);
+            var firstPath = DocxTemplateRenderer.GetBundlePath();
+            var secondPath = DocxTemplateRenderer.GetBundlePath();
+
+            Assert.Equal(expected: firstPath, actual: secondPath);
+            Assert.True(File.Exists(firstPath));
+            var fileName = Path.GetFileName(firstPath);
+            Assert.StartsWith(expectedStartString: "docx-conversion-", actualString: fileName);
+            Assert.EndsWith(expectedEndString: ".cjs", actualString: firstPath);
+            var fileInfo = new FileInfo(firstPath);
+            Assert.True(fileInfo.Length > 0);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable: "DOCX_CONVERSION_IMPL_DIR", value: previous);
+        }
+    }
+
+    [Fact]
+    public void LibreOfficeBatchChunkingHandlesEmptyAndMoreThanTwoHundredFiles()
+    {
+        var emptyBatch = new DocxPdfBatch(Files: Array.Empty<DocxPdfFile>());
+        Assert.Empty(DocxPdfConversion.Chunk(emptyBatch));
+
+        var files = Enumerable.Range(start: 0, count: 401)
+            .Select(CreateTestFile)
+            .ToArray();
+        var batch = new DocxPdfBatch(Files: files);
+        var chunks = DocxPdfConversion.Chunk(batch).ToArray();
+
+        var chunkSizes = chunks.Select(chunk => chunk.Length).ToArray();
+        Assert.Equal(expected: new[] { 200, 200, 1 }, actual: chunkSizes);
+    }
+
+    [Fact]
+    public async Task RendersSyntheticTemplateAndContainsModelTextInDocumentXml()
+    {
+        var outputFileName = $"print-{Guid.NewGuid():N}.docx";
+        var outputPath = Path.Combine(path1: Path.GetTempPath(), path2: outputFileName);
+        try
+        {
+            var quiz = CreateQuiz();
+            var variant = SingleVariantFor(quiz);
+            var duration = TimeSpan.FromMinutes(value: 45);
+            var context = new PrintExamContext(
+                Quiz: quiz,
+                Variant: variant,
+                Language: Language.En,
+                Duration: duration,
+                GradingScale: OptionalGradingScale.Null);
+            var model = DefaultPrintExamModelMapper.Map(context);
+            await DocxTemplateRenderer.RenderAsync(
+                templatePath: PrintTemplates.GetSampleTemplatePath(),
+                outputPath: outputPath,
+                model: model);
+
+            using var archive = ZipFile.OpenRead(outputPath);
+            using var documentStream = archive.GetEntry("word/document.xml")!.Open();
+            var document = XDocument.Load(documentStream);
+            var textNodes = document.Descendants()
+                .Where(element => element.Name.LocalName == "t")
+                .Select(element => element.Value);
+            var text = string.Concat(values: textNodes);
+            Assert.Contains(expectedSubstring: "Synthetic quiz", actualString: text);
+            Assert.Contains(expectedSubstring: "easy-a", actualString: text);
+            Assert.Contains(expectedSubstring: "Question easy-a", actualString: text);
+        }
+        finally
+        {
+            if (File.Exists(outputPath))
+            {
+                File.Delete(outputPath);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task LibreOfficeCanConvertSyntheticTemplateToPdf()
+    {
+        var soffice = FindExecutable(name: "soffice");
+        if (soffice is null)
+        {
+            throw Xunit.Sdk.SkipException.ForSkip("soffice is not on PATH.");
+        }
+        var directoryName = $"print-pdf-{Guid.NewGuid():N}";
+        var directory = Path.Combine(path1: Path.GetTempPath(), path2: directoryName);
+        Directory.CreateDirectory(path: directory);
+        var docxPath = Path.Combine(path1: directory, path2: "sample.docx");
+        var pdfPath = Path.Combine(path1: directory, path2: "sample.pdf");
+        try
+        {
+            var quiz = CreateQuiz();
+            var variant = SingleVariantFor(quiz);
+            var duration = TimeSpan.FromMinutes(value: 45);
+            var context = new PrintExamContext(
+                Quiz: quiz,
+                Variant: variant,
+                Language: Language.En,
+                Duration: duration,
+                GradingScale: OptionalGradingScale.Null);
+            var model = DefaultPrintExamModelMapper.Map(context);
+            await DocxTemplateRenderer.RenderAsync(
+                templatePath: PrintTemplates.GetSampleTemplatePath(),
+                outputPath: docxPath,
+                model: model);
+            await using var converter = await DocxPdfConversion.CreateDefaultAsync(libreOfficePath: soffice);
+            var pdfFile = new DocxPdfFile(InputPath: docxPath, OutputPath: pdfPath);
+            var batch = new DocxPdfBatch(Files: [pdfFile]);
+            await converter.ConvertAsync(batch);
+
+            Assert.True(File.Exists(pdfPath));
+            var pdfInfo = new FileInfo(pdfPath);
+            Assert.True(pdfInfo.Length > 0);
+        }
+        finally
+        {
+            Directory.Delete(path: directory, recursive: true);
+        }
+    }
+
+    private static string? FindExecutable(string name)
+    {
+        var path = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var directory in path.Split(Path.PathSeparator))
+        {
+            var candidate = Path.Combine(path1: directory, path2: name);
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static DocxPdfFile CreateTestFile(int index)
+    {
+        var inputPath = $"in-{index}.docx";
+        var outputPath = $"out-{index}.pdf";
+        return new DocxPdfFile(InputPath: inputPath, OutputPath: outputPath);
+    }
+
+    private static PrintExamVariant SingleVariantFor(Quiz quiz)
+    {
+        var variants = new SingleVariant().Split(quiz);
+        return variants[0];
+    }
+
+    private static Quiz CreateQuiz()
+    {
+        var builder = new QuizBuilder();
+        builder.Languages(languages: [Language.En]);
+        builder.QuestionSet(name: "Set A", configure: set =>
+        {
+            set.Essay(question =>
+            {
+                question.Name("easy-a");
+                question.Grade(1);
+                question.Question(configure: text => text.Text(value: "Question easy-a", language: Language.En));
+            });
+            set.Essay(question =>
+            {
+                question.Name("easy-b");
+                question.Grade(1);
+                question.Question(configure: text => text.Text(value: "Question easy-b", language: Language.En));
+            });
+        });
+        builder.QuestionSet(name: "Set B", configure: set =>
+        {
+            set.Essay(question =>
+            {
+                question.Name("hard-a");
+                question.Grade(2);
+                question.Question(configure: text => text.Text(value: "Question hard-a", language: Language.En));
+            });
+        });
+        return builder.Build("Synthetic quiz");
+    }
+}

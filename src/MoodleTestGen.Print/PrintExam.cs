@@ -1,0 +1,254 @@
+using System.Collections.Immutable;
+using System.Diagnostics;
+using System.Text;
+using Anton.Utilities.RichText;
+using Anton.Utilities.RichText.Docx;
+using MoodleTestGen;
+using static Anton.Utilities.RichText.RichTextFactory;
+
+namespace MoodleTestGen.Print;
+
+public readonly record struct PointsRange(int From, int ToInclusive)
+{
+    public bool Contains(int points) => points >= From && points <= ToInclusive;
+}
+
+public readonly record struct ScoreRelation(int Grade, PointsRange Points);
+
+public sealed class GradingScale
+{
+    public IReadOnlyList<ScoreRelation> Relations { get; }
+
+    public GradingScale(IEnumerable<ScoreRelation> relations)
+    {
+        Relations = relations.ToImmutableArray();
+        Debug.Assert(Relations.Count > 0);
+        Debug.Assert(Relations.All(relation => relation.Points.From <= relation.Points.ToInclusive));
+        for (var relationIndex = 0; relationIndex < Relations.Count; relationIndex++)
+        {
+            for (var otherIndex = relationIndex + 1; otherIndex < Relations.Count; otherIndex++)
+            {
+                Debug.Assert(!RangesOverlap(Relations[relationIndex].Points, Relations[otherIndex].Points));
+            }
+        }
+    }
+
+    public int? GradeFor(int points)
+    {
+        foreach (var relation in Relations)
+        {
+            if (relation.Points.Contains(points))
+            {
+                return relation.Grade;
+            }
+        }
+        return null;
+    }
+
+    private static bool RangesOverlap(PointsRange first, PointsRange second) =>
+        first.From <= second.ToInclusive && second.From <= first.ToInclusive;
+}
+
+public readonly record struct OptionalGradingScale(GradingScale Value)
+{
+    public bool HasValue => Value is not null;
+    public static OptionalGradingScale Null => default;
+    public static OptionalGradingScale Some(GradingScale value) => new(value);
+}
+
+public sealed record PrintExamVariant(int Index, IReadOnlyList<QuizQuestion> Questions);
+
+public interface IVariantSplitter
+{
+    IReadOnlyList<PrintExamVariant> Split(Quiz quiz);
+}
+
+public sealed class SingleVariant : IVariantSplitter
+{
+    public IReadOnlyList<PrintExamVariant> Split(Quiz quiz)
+    {
+        var questions = quiz.QuestionSets
+            .SelectMany(set => set.Questions)
+            .ToArray();
+        return [new PrintExamVariant(Index: 0, Questions: questions)];
+    }
+}
+
+public sealed class RoundRobinByGrade(int variantCount) : IVariantSplitter
+{
+    public IReadOnlyList<PrintExamVariant> Split(Quiz quiz)
+    {
+        Debug.Assert(variantCount > 0);
+        var questions = quiz.QuestionSets
+            .SelectMany(set => set.Questions)
+            .ToArray();
+        var variants = Enumerable.Range(start: 0, count: variantCount)
+            .Select(_ => new List<IndexedQuestion>())
+            .ToArray();
+        var groups = new Dictionary<decimal, List<IndexedQuestion>>();
+        for (var index = 0; index < questions.Length; index++)
+        {
+            var question = questions[index];
+            if (!groups.TryGetValue(question.Grade, out var gradeQuestions))
+            {
+                gradeQuestions = new List<IndexedQuestion>();
+                groups.Add(question.Grade, gradeQuestions);
+            }
+            gradeQuestions.Add(new IndexedQuestion(Question: question, OriginalIndex: index));
+        }
+        foreach (var gradeQuestions in groups.Values)
+        {
+            for (var index = 0; index < gradeQuestions.Count; index++)
+            {
+                variants[index % variantCount].Add(gradeQuestions[index]);
+            }
+        }
+        var result = new List<PrintExamVariant>(variantCount);
+        for (var index = 0; index < variants.Length; index++)
+        {
+            var orderedQuestions = variants[index]
+                .OrderBy(item => item.OriginalIndex)
+                .Select(item => item.Question)
+                .ToArray();
+            result.Add(new PrintExamVariant(Index: index, Questions: orderedQuestions));
+        }
+        return result;
+    }
+
+    private readonly record struct IndexedQuestion(QuizQuestion Question, int OriginalIndex);
+}
+
+public sealed class PerQuestionSet : IVariantSplitter
+{
+    public IReadOnlyList<PrintExamVariant> Split(Quiz quiz)
+    {
+        var variants = new List<PrintExamVariant>(quiz.QuestionSets.Count);
+        for (var index = 0; index < quiz.QuestionSets.Count; index++)
+        {
+            variants.Add(new PrintExamVariant(Index: index, Questions: quiz.QuestionSets[index].Questions));
+        }
+        return variants;
+    }
+}
+
+public sealed record PrintExamContext(
+    Quiz Quiz,
+    PrintExamVariant Variant,
+    Language Language,
+    TimeSpan Duration,
+    OptionalGradingScale GradingScale);
+
+public sealed record PrintExamOptions
+{
+    public required string TemplatePath { get; init; }
+    public required TimeSpan Duration { get; init; }
+    public Language Language { get; init; } = Language.En;
+    public OptionalGradingScale GradingScale { get; init; }
+    public IVariantSplitter VariantSplitter { get; init; } = new SingleVariant();
+}
+
+public sealed class PrintExamPipeline<TModel>(PrintExamOptions options, Func<PrintExamContext, TModel> modelMapper)
+{
+    public async Task<IReadOnlyList<DocxPdfFile>> PrintAsync(
+        Quiz quiz,
+        string outputDirectory,
+        IDocxPdfConverter? pdfConverter = null,
+        CancellationToken cancellationToken = default)
+    {
+        Debug.Assert(options.Duration >= TimeSpan.Zero);
+        Debug.Assert(quiz.Languages.Contains(options.Language));
+        Directory.CreateDirectory(outputDirectory);
+        var outputs = new List<DocxPdfFile>();
+        foreach (var variant in options.VariantSplitter.Split(quiz))
+        {
+            var stem = $"{quiz.Name}-variant-{variant.Index + 1}";
+            var docxFileName = $"{stem}.docx";
+            var docxPath = Path.Combine(path1: outputDirectory, path2: docxFileName);
+            var context = new PrintExamContext(
+                Quiz: quiz,
+                Variant: variant,
+                Language: options.Language,
+                Duration: options.Duration,
+                GradingScale: options.GradingScale);
+            var model = modelMapper(context);
+            await DocxTemplateRenderer.RenderAsync(
+                templatePath: options.TemplatePath,
+                outputPath: docxPath,
+                model: model,
+                cancellationToken: cancellationToken);
+            var pdfPath = Path.ChangeExtension(path: docxPath, extension: ".pdf");
+            outputs.Add(new DocxPdfFile(InputPath: docxPath, OutputPath: pdfPath));
+        }
+        if (pdfConverter is not null)
+        {
+            var batch = new DocxPdfBatch(Files: outputs);
+            await pdfConverter.ConvertAsync(batch, cancellationToken);
+        }
+        return outputs;
+    }
+}
+
+public sealed record DefaultPrintExamModel(
+    string QuizName,
+    string Duration,
+    IReadOnlyList<DefaultPrintQuestionModel> Questions);
+
+public sealed record DefaultPrintQuestionModel(
+    string Number,
+    string Name,
+    string Text,
+    string Points,
+    IReadOnlyList<string> Answers,
+    bool IsEssay);
+
+public static class DefaultPrintExamModelMapper
+{
+    public static DefaultPrintExamModel Map(PrintExamContext context)
+    {
+        var questions = context.Variant.Questions
+            .Select((question, index) =>
+            {
+                var text = TextFor(question.QuestionText, context.Language);
+                var answers = Array.Empty<string>();
+                if (question is MultiChoice multi)
+                {
+                    answers = multi.Answers
+                        .Select(answer => TextFor(answer.Text, context.Language))
+                        .ToArray();
+                }
+                return new DefaultPrintQuestionModel(
+                    Number: (index + 1).ToString(),
+                    Name: question.Name,
+                    Text: text,
+                    Points: question.Grade.ToString("0.##"),
+                    Answers: answers,
+                    IsEssay: question is Essay);
+            }
+            )
+            .ToArray();
+        return new DefaultPrintExamModel(
+            QuizName: context.Quiz.Name,
+            Duration: context.Duration.ToString(),
+            Questions: questions);
+    }
+
+    private static string TextFor(TextInDifferentFormats text, Language language)
+    {
+        var richText = text.RichTextByLanguage.Find(language);
+        if (richText is not null)
+        {
+            var runs = new StringBuilder();
+            richText.ToDocxRunsXml(runs, new());
+            return $"||{runs}||";
+        }
+        var code = text.CodeByLanguage.Find(language);
+        if (code is null)
+        {
+            return "";
+        }
+        var codeRuns = new StringBuilder();
+        var codeRichText = Text(code);
+        codeRichText.ToDocxRunsXml(codeRuns, new());
+        return $"||{codeRuns}||";
+    }
+}

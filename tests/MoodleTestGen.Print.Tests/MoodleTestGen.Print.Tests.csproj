@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../src/MoodleTestGen.Print/MoodleTestGen.Print.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,4 +1,33 @@
 # MoodleTestGen.Print
 
-Print exam generation and DOCX template rendering support for MoodleTestGen, embedding the
-pre-bundled Node.js DOCX conversion script (`docx-conversion.cjs`).
+# MoodleTestGen.Print
+
+Generate Print Exams from `Quiz` using a configurable DOCX template and a typed model mapper.
+The package embeds its Node.js renderer and a small neutral sample template. The template is
+embedded to keep the default printing path usable from library, CLI, and single-file consumers
+without relying on a working directory or a shipped template file.
+
+```csharp
+using MoodleTestGen.Print;
+
+var pipeline = new PrintExamPipeline<DefaultPrintExamModel>(
+    new PrintExamOptions
+    {
+        TemplatePath = PrintTemplates.GetSampleTemplatePath(),
+        Duration = TimeSpan.FromMinutes(60),
+        VariantSplitter = new RoundRobinByGrade(variantCount: 2),
+    },
+    DefaultPrintExamModelMapper.Map);
+
+var files = await pipeline.PrintAsync(quiz, outputDirectory: "./out");
+```
+
+Use `IVariantSplitter` implementations directly or provide a custom splitter and
+`Func<PrintExamContext, TModel>` mapper. Add a `GradingScale` through `PrintExamOptions` when
+needed. Pass an `IDocxPdfConverter` to `PrintAsync` to also create PDFs. Rich text is converted to
+WordprocessingML runs by `Anton.Utilities.RichText.Docx`.
+
+The renderer runs `node` with JSON over standard input. It extracts the embedded bundle lazily to a
+content-hashed user cache file and keeps `DOCX_CONVERSION_IMPL_DIR` as a development override.
+PDF output uses Word COM on Windows when available, with LibreOffice fallback; elsewhere it uses
+LibreOffice (`soffice --headless --convert-to pdf`). LibreOffice batches run in chunks of 200.

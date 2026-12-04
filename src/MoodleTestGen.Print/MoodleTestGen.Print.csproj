@@ -12,10 +12,16 @@
   <ItemGroup>
     <ProjectReference Include="../MoodleTestGen/MoodleTestGen.csproj" />
     <ProjectReference Include="../MoodleTestGen.Abstractions/MoodleTestGen.Abstractions.csproj" />
+    <PackageReference Include="Anton.Utilities.RichText.Docx" Version="$(AntonUtilitiesVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MoodleTestGen.Print.Tests" />
   </ItemGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="js/dist/docx-conversion.cjs" LogicalName="MoodleTestGen.Print.docx-conversion.cjs" />
+    <EmbeddedResource Include="Templates/SamplePrintExam.docx" LogicalName="MoodleTestGen.Print.SamplePrintExam.docx" />
     <None Include="README.md" Pack="true" PackagePath="/" />
     <None Include="THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="/" />
     <None Include="PROVENANCE.md" Pack="true" PackagePath="/" />
