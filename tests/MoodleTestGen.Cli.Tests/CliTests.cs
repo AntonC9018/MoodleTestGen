@@ -48,6 +48,40 @@ public sealed class CliTests
         Assert.Equal(expected: 0, actual: result.ExitCode);
         Assert.True(File.Exists(englishPath));
         Assert.True(File.Exists(romanianPath));
+        Assert.Contains(expectedSubstring: "What is 2 + 2?", actualString: File.ReadAllText(englishPath));
+        Assert.Contains(expectedSubstring: "C&amp;#226;t face 2 + 2?", actualString: File.ReadAllText(romanianPath));
+        Directory.Delete(output, recursive: true);
+    }
+
+    [Fact]
+    public void MultilingualXmlRequiresLanguageWhenWritingToStandardOutput()
+    {
+        var runner = BuildApp()
+            .CreateRunner();
+        var error = Assert.Throws<InvalidOperationException>(() => runner.RunInMem("xml arithmetic"));
+        Assert.Contains(expectedSubstring: "Select --language", actualString: error.Message);
+    }
+
+    [Fact]
+    public void AddQuizRejectsUnsafeAndDuplicateNames()
+    {
+        var app = MoodleTestGenApp.CreateBuilder(args: []);
+        Assert.Throws<ArgumentException>(() => app.AddQuiz("../escape", ConfigureArithmeticQuiz));
+        app.AddQuiz("arithmetic", ConfigureArithmeticQuiz);
+        Assert.Throws<ArgumentException>(() => app.AddQuiz("arithmetic", ConfigureArithmeticQuiz));
+    }
+
+    [Fact]
+    public async Task ConfigurationFlagsSupportEqualsForm()
+    {
+        var output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var outputFlag = $"--output-directory={output}";
+        var app = MoodleTestGenApp.CreateBuilder(args: ["xml", "arithmetic", "--language=en", outputFlag]);
+        app.AddQuiz("arithmetic", ConfigureArithmeticQuiz);
+        var exitCode = await app.RunAsync();
+        Assert.Equal(expected: 0, actual: exitCode);
+        var xmlPath = Path.Combine(output, "arithmetic-en.xml");
+        Assert.True(File.Exists(xmlPath));
         Directory.Delete(output, recursive: true);
     }
 

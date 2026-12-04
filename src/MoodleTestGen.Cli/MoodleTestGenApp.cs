@@ -44,6 +44,20 @@ public sealed class MoodleTestGenApp
 
     public MoodleTestGenApp AddQuiz(string name, Action<QuizBuilder> configure)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        var containsInvalidFileNameCharacter = name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0;
+        if (containsInvalidFileNameCharacter)
+        {
+            throw new ArgumentException("Quiz name must be a valid file name.", nameof(name));
+        }
+        if (name.Contains('/') || name.Contains('\\'))
+        {
+            throw new ArgumentException("Quiz name must not contain path separators.", nameof(name));
+        }
+        if (_quizzes.Any(quiz => string.Equals(quiz.Name, name, StringComparison.Ordinal)))
+        {
+            throw new ArgumentException("A quiz with this name is already registered.", nameof(name));
+        }
         var builder = new QuizBuilder();
         configure(builder);
         var quiz = builder.Build(name);
@@ -75,11 +89,19 @@ public sealed class MoodleTestGenApp
     private static IDictionary<string, string?> FlagValues(string[] args)
     {
         var result = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-        for (var index = 0; index < args.Length - 1; index++)
+        for (var index = 0; index < args.Length; index++)
         {
-            if (FlagKeys.TryGetValue(args[index], out var key))
+            var flagArgument = SplitFlag(args[index]);
+            if (FlagKeys.TryGetValue(flagArgument.Flag, out var key))
             {
-                result[key] = args[index + 1];
+                if (flagArgument.Value is not null)
+                {
+                    result[key] = flagArgument.Value;
+                }
+                else if (index + 1 < args.Length)
+                {
+                    result[key] = args[index + 1];
+                }
             }
         }
         return result;
@@ -90,9 +112,13 @@ public sealed class MoodleTestGenApp
         var result = new List<string>(args.Length);
         for (var index = 0; index < args.Length; index++)
         {
-            if (FlagKeys.ContainsKey(args[index]))
+            var flagArgument = SplitFlag(args[index]);
+            if (FlagKeys.ContainsKey(flagArgument.Flag))
             {
-                index++;
+                if (flagArgument.Value is null)
+                {
+                    index++;
+                }
                 continue;
             }
             result.Add(args[index]);
@@ -100,12 +126,23 @@ public sealed class MoodleTestGenApp
         return result.ToArray();
     }
 
+    private readonly record struct FlagArgument(string Flag, string? Value);
+
+    private static FlagArgument SplitFlag(string argument)
+    {
+        var separator = argument.IndexOf('=');
+        if (separator < 0)
+        {
+            return new FlagArgument(argument, null);
+        }
+        return new FlagArgument(argument[..separator], argument[(separator + 1)..]);
+    }
+
     private static readonly IReadOnlyDictionary<string, string> FlagKeys =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["--moodle-base-url"] = "Moodle:BaseUrl",
             ["--moodle-username"] = "Moodle:Username",
-            ["--moodle-password"] = "Moodle:Password",
             ["--moodle-storage-state-path"] = "Moodle:StorageStatePath",
             ["--output-directory"] = "Output:Directory",
             ["--word-path"] = "Tools:WordPath",
@@ -168,6 +205,11 @@ public sealed class MoodleTestGenApp
             var selectedLanguages = language is null
                 ? model.Languages
                 : new[] { Language.Parse(language) };
+            if (output is null && selectedLanguages.Count > 1)
+            {
+                throw new InvalidOperationException(
+                    "Select --language when writing a multilingual quiz to standard output.");
+            }
             foreach (var selectedLanguage in selectedLanguages)
             {
                 var xml = model.ToMoodleXml(selectedLanguage);
@@ -181,7 +223,20 @@ public sealed class MoodleTestGenApp
                     Directory.CreateDirectory(output);
                     var fileName = $"{quiz}-{selectedLanguage}.xml";
                     var outputPath = Path.Combine(output, fileName);
-                    File.WriteAllText(path: outputPath, contents: xml);
+                    var temporaryFileName = $".{fileName}.{Guid.NewGuid():N}.tmp";
+                    var temporaryPath = Path.Combine(path1: output, path2: temporaryFileName);
+                    try
+                    {
+                        File.WriteAllText(path: temporaryPath, contents: xml);
+                        File.Move(sourceFileName: temporaryPath, destFileName: outputPath, overwrite: true);
+                    }
+                    finally
+                    {
+                        if (File.Exists(temporaryPath))
+                        {
+                            File.Delete(temporaryPath);
+                        }
+                    }
                 }
             }
         }
