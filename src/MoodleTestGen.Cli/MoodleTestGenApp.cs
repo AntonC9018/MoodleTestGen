@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Diagnostics.CodeAnalysis;
 using CommandDotNet;
 using Microsoft.Extensions.Configuration;
 using MoodleTestGen;
@@ -7,7 +8,6 @@ namespace MoodleTestGen.Cli;
 
 public sealed class MoodleTestGenApp
 {
-    private static readonly AsyncLocal<AppState?> Current = new();
     private readonly string[] _args;
     private readonly List<RegisteredQuiz> _quizzes = new();
     private readonly IConfiguration _configuration;
@@ -56,16 +56,9 @@ public sealed class MoodleTestGenApp
     public Task<int> RunAsync()
     {
         var runner = CreateRunner();
-        try
-        {
-            var commandArguments = CommandArguments(_args);
-            var exitCode = runner.Run(commandArguments);
-            return Task.FromResult(exitCode);
-        }
-        finally
-        {
-            Current.Value = null;
-        }
+        var commandArguments = CommandArguments(_args);
+        var exitCode = runner.Run(commandArguments);
+        return Task.FromResult(exitCode);
     }
 
     public AppRunner<Commands> CreateRunner()
@@ -73,26 +66,18 @@ public sealed class MoodleTestGenApp
         var quizDictionary = _quizzes.ToDictionary(
             keySelector: quiz => quiz.Name,
             elementSelector: quiz => quiz.Quiz);
-        Current.Value = new AppState(quizDictionary, _configuration);
-        return new AppRunner<Commands>();
+        var state = new AppState(quizDictionary, _configuration);
+        var runner = new AppRunner<Commands>();
+        runner.UseDependencyResolver(new AppStateResolver(state));
+        return runner;
     }
 
     private static IDictionary<string, string?> FlagValues(string[] args)
     {
-        var keys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["--moodle-base-url"] = "Moodle:BaseUrl",
-            ["--moodle-username"] = "Moodle:Username",
-            ["--moodle-password"] = "Moodle:Password",
-            ["--moodle-storage-state-path"] = "Moodle:StorageStatePath",
-            ["--output-directory"] = "Output:Directory",
-            ["--word-path"] = "Tools:WordPath",
-            ["--libreoffice-path"] = "Tools:LibreOfficePath"
-        };
         var result = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < args.Length - 1; index++)
         {
-            if (keys.TryGetValue(args[index], out var key))
+            if (FlagKeys.TryGetValue(args[index], out var key))
             {
                 result[key] = args[index + 1];
             }
@@ -102,12 +87,10 @@ public sealed class MoodleTestGenApp
 
     private static string[] CommandArguments(string[] args)
     {
-        var flagValues = FlagValues(args);
-        var configKeys = flagValues.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var result = new List<string>(args.Length);
         for (var index = 0; index < args.Length; index++)
         {
-            if (configKeys.Contains(args[index]))
+            if (FlagKeys.ContainsKey(args[index]))
             {
                 index++;
                 continue;
@@ -117,18 +100,51 @@ public sealed class MoodleTestGenApp
         return result.ToArray();
     }
 
+    private static readonly IReadOnlyDictionary<string, string> FlagKeys =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["--moodle-base-url"] = "Moodle:BaseUrl",
+            ["--moodle-username"] = "Moodle:Username",
+            ["--moodle-password"] = "Moodle:Password",
+            ["--moodle-storage-state-path"] = "Moodle:StorageStatePath",
+            ["--output-directory"] = "Output:Directory",
+            ["--word-path"] = "Tools:WordPath",
+            ["--libreoffice-path"] = "Tools:LibreOfficePath"
+        };
+
     private sealed record RegisteredQuiz(string Name, Quiz Quiz);
 
-    private sealed record AppState(
+    public sealed record AppState(
         IReadOnlyDictionary<string, Quiz> Quizzes,
         IConfiguration Configuration);
 
+    private sealed class AppStateResolver(AppState state) : CommandDotNet.Builders.IDependencyResolver
+    {
+        public object Resolve(Type type)
+        {
+            if (type == typeof(Commands))
+            {
+                return new Commands(state);
+            }
+            throw new InvalidOperationException("No service is registered for the requested type.");
+        }
+
+        public bool TryResolve(Type type, [NotNullWhen(true)] out object? item)
+        {
+            item = null;
+            return false;
+        }
+    }
+
     public sealed class Commands
     {
+        private readonly AppState _state;
+
+        public Commands(AppState state) => _state = state;
         [Command("list")]
         public void List(IConsole console)
         {
-            var state = GetState();
+            var state = _state;
             foreach (var (name, quiz) in state.Quizzes.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
                 var questionSets = quiz.QuestionSets.Select(set => $"{set.Name} ({set.Questions.Count})");
@@ -146,7 +162,7 @@ public sealed class MoodleTestGenApp
             [Option('o', "output")] string? output = null,
             IConsole? console = null)
         {
-            var state = GetState();
+            var state = _state;
             var model = state.Quizzes[quiz];
             output ??= state.Configuration["Output:Directory"];
             var selectedLanguages = language is null
@@ -170,10 +186,6 @@ public sealed class MoodleTestGenApp
             }
         }
 
-        private static AppState GetState()
-        {
-            return Current.Value ?? throw new InvalidOperationException("No app context is active.");
-        }
     }
 }
 

@@ -52,6 +52,44 @@ public sealed class CliTests
     }
 
     [Fact]
+    public async Task ConfigurationFlagsAreRemovedBeforeCommandParsing()
+    {
+        var output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var arguments = new[] { "xml", "arithmetic", "--output-directory", output };
+        var app = MoodleTestGenApp.CreateBuilder(args: arguments);
+        app.AddQuiz("arithmetic", ConfigureArithmeticQuiz);
+        var exitCode = await app.RunAsync();
+        Assert.Equal(expected: 0, actual: exitCode);
+        var xmlPath = Path.Combine(output, "arithmetic-en.xml");
+        Assert.True(File.Exists(xmlPath));
+        Directory.Delete(output, recursive: true);
+    }
+
+    [Fact]
+    public async Task ConfigurationFlagsDoNotChangeRunnerState()
+    {
+        var appA = MoodleTestGenApp.CreateBuilder(
+            args: ["--moodle-base-url", "https://example.test", "list"]);
+        appA.AddQuiz("arithmetic", ConfigureArithmeticQuiz);
+        var runnerA = appA.CreateRunner();
+        var appB = MoodleTestGenApp.CreateBuilder(args: [])
+            .AddQuiz("other", quiz =>
+        {
+            quiz.Languages(Language.En);
+            quiz.Essay(question =>
+            {
+                question.Name("different");
+                question.Question(text => text.Text("Different quiz."));
+            });
+        });
+        _ = appB.CreateRunner();
+        var runResult = runnerA.RunInMem("list");
+        Assert.Equal(expected: 0, actual: runResult.ExitCode);
+        var exitCode = await appA.RunAsync();
+        Assert.Equal(expected: 0, actual: exitCode);
+    }
+
+    [Fact]
     public void ConfigurationUsesJsonThenLocalThenEnvironmentThenCliFlags()
     {
         var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
