@@ -96,6 +96,7 @@ public sealed record MultiChoice(string QuestionName, decimal QuestionGrade,
     : QuizQuestion(Name: QuestionName, Grade: QuestionGrade, IdNumber: OverrideIdNumber)
 {
     public bool ShuffleAnswers { get; init; }
+    public bool Single { get; init; }
     public required TextInDifferentFormats CorrectFeedback { get; init; }
     public required TextInDifferentFormats PartiallyCorrectFeedback { get; init; }
     public required TextInDifferentFormats IncorrectFeedback { get; init; }
@@ -130,6 +131,10 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
 {
     public string ToMoodleXml(Language language)
     {
+        if (!Languages.Contains(language))
+        {
+            throw new ArgumentException("The requested export language is not configured for this quiz.");
+        }
         var root = new XElement("quiz");
         foreach (var set in QuestionSets)
         {
@@ -162,7 +167,8 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
         var root = new XElement("question");
         root.Add(new XAttribute("type", type));
         var idNumber = question.IdNumber ?? DefaultIdNumber(question.Name);
-        root.Add(Element("name", question.Name));
+        var nameText = Element("text", question.Name);
+        root.Add(new XElement("name", nameText));
         root.Add(Element("idnumber", idNumber));
         var questionText = question.QuestionText.Formatted("questiontext", language, XmlOptions.HtmlConverterOptions);
         var generalFeedback = question.GeneralFeedback.Formatted("generalfeedback", language, XmlOptions.HtmlConverterOptions);
@@ -174,7 +180,8 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
         root.Add(Element("hidden", 0));
         if (question is MultiChoice multi)
         {
-            root.Add(Element("single", "false"));
+            var singleText = multi.Single ? "true" : "false";
+            root.Add(Element("single", singleText));
             var shuffleAnswers = multi.ShuffleAnswers ? "true" : "false";
             root.Add(Element("shuffleanswers", shuffleAnswers));
             root.Add(Element("answernumbering", "abc"));
@@ -198,10 +205,16 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
             root.Add(partialFeedback);
             root.Add(incorrectFeedback);
             root.Add(new XElement("shownumcorrect"));
+            var positiveTotal = multi.Answers
+                .Where(answer => answer.Fraction > 0)
+                .Sum(answer => answer.Fraction);
             foreach (var answer in multi.Answers)
             {
                 var answerElement = new XElement("answer");
-                answerElement.Add(new XAttribute("fraction", answer.Fraction));
+                var fraction = !multi.Single && answer.Fraction > 0
+                    ? answer.Fraction * 100m / positiveTotal
+                    : answer.Fraction;
+                answerElement.Add(new XAttribute("fraction", fraction));
                 answerElement.Add(new XAttribute("format", "html"));
                 var answerText = answer.Text.ToHtml(language, XmlOptions.HtmlConverterOptions);
                 answerElement.Add(Element("text", answerText));
@@ -461,6 +474,7 @@ public sealed class MultiChoiceBuilder
     private decimal _grade = 1;
     private string? _idNumber;
     private readonly List<MultiChoiceAnswer> _answers = new();
+    private bool _multipleResponse;
     private readonly TextInDifferentFormats _text = new();
     private readonly TextInDifferentFormats _correct = new();
     private readonly TextInDifferentFormats _partial = new();
@@ -479,6 +493,11 @@ public sealed class MultiChoiceBuilder
     public MultiChoiceBuilder IdNumber(string value)
     {
         _idNumber = value;
+        return this;
+    }
+    public MultiChoiceBuilder MultipleResponse(bool enabled = true)
+    {
+        _multipleResponse = enabled;
         return this;
     }
     public MultiChoiceBuilder Question(Action<TextInDifferentFormats> configure)
@@ -511,6 +530,7 @@ public sealed class MultiChoiceBuilder
         {
             QuestionText = _text,
             ShuffleAnswers = ShuffleAnswers,
+            Single = !_multipleResponse && _answers.Count(answer => answer.Fraction > 0) == 1,
             CorrectFeedback = _correct,
             PartiallyCorrectFeedback = _partial,
             IncorrectFeedback = _incorrect

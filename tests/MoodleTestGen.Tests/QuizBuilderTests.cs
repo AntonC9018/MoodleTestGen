@@ -69,6 +69,14 @@ public sealed class QuizBuilderTests
     }
 
     [Fact]
+    public void ExportRejectsUnconfiguredLanguage()
+    {
+        var quiz = SingleEssayQuiz("configured");
+        var error = Assert.Throws<ArgumentException>(() => quiz.ToMoodleXml(Language.Ro));
+        Assert.Contains(expectedSubstring: "not configured", actualString: error.Message);
+    }
+
+    [Fact]
     public void AlphabetNamesExcludeCategoryEntries()
     {
         var quiz = TwoLanguageQuiz();
@@ -77,9 +85,54 @@ public sealed class QuizBuilderTests
         var nonCategoryElements = questionElements
             .Where(element => (string?) element.Attribute("type") != "category");
         var names = nonCategoryElements
-            .Select(element => element.Element("name")!.Value)
+            .Select(element => element.Element("name")!.Element("text")!.Value)
             .ToArray();
         Assert.Equal(expected: new[] { "a_addition", "b_explanation" }, actual: names);
+    }
+
+    [Fact]
+    public void MultiChoiceUsesSingleModeForOneCorrectAnswerAndMultipleModeWhenRequested()
+    {
+        Quiz CreateQuiz(bool multipleResponse)
+        {
+            var builder = new QuizBuilder();
+            builder.Languages(Language.En);
+            builder.MultiChoice(question =>
+            {
+                question.Name("choice").MultipleResponse(multipleResponse);
+                question.Question(text => text.Text("Pick the correct answers."));
+                question.Answer(answer => answer.Text("A").Correct());
+                question.Answer(answer =>
+                {
+                    answer.Text("B");
+                    if (multipleResponse)
+                    {
+                        answer.Correct();
+                    }
+                    else
+                    {
+                        answer.Wrong();
+                    }
+                });
+                question.Answer(answer => answer.Text("C").Fraction(-50));
+            });
+            return builder.Build();
+        }
+
+        var single = XDocument.Parse(CreateQuiz(false).ToMoodleXml(Language.En));
+        var multiple = XDocument.Parse(CreateQuiz(true).ToMoodleXml(Language.En));
+        var singleQuestion = single.Root!.Elements("question")
+            .Single(x => (string?) x.Attribute("type") == "multichoice");
+        var multipleQuestion = multiple.Root!.Elements("question")
+            .Single(x => (string?) x.Attribute("type") == "multichoice");
+        var singleMode = singleQuestion.Element("single")!.Value;
+        var multipleMode = multipleQuestion.Element("single")!.Value;
+        Assert.Equal(expected: "true", actual: singleMode);
+        Assert.Equal(expected: "false", actual: multipleMode);
+        var fractions = multipleQuestion.Elements("answer")
+            .Select(x => (decimal) x.Attribute("fraction")!)
+            .ToArray();
+        Assert.Equal(expected: new[] { 50m, 50m, -50m }, actual: fractions);
     }
 
     [Fact]
