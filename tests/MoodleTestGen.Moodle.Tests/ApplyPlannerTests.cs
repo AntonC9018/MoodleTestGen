@@ -1,0 +1,261 @@
+namespace MoodleTestGen.Moodle.Tests;
+
+public sealed class ApplyPlannerTests
+{
+    [Fact]
+    public void EmptyCourseImportsEverythingIntoNewBaseCategory()
+    {
+        var quiz = Fixtures.CreateQuiz(setCount: 2, questionsPerSet: 2);
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz), new Fixtures().Snapshot());
+
+        Assert.True(plan.IsReady);
+        Assert.Empty(plan.Conflicts);
+        Assert.Equal(expected: 4, actual: plan.ImportCount);
+        Assert.Equal(expected: "Quiz", actual: plan.BaseCategory.Value);
+        Assert.Equal(expected: ["Quiz"], actual: plan.CategoriesToCreate.Select(category => category.Path.Value));
+        Assert.Equal(expected: "Exam", actual: plan.QuizTitle);
+    }
+
+    [Fact]
+    public void SubcategoryPerSetCreatesParentsFirst()
+    {
+        var quiz = Fixtures.CreateQuiz(setCount: 2, subcategories: true);
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz), new Fixtures().Snapshot());
+
+        var created = plan.CategoriesToCreate.Select(category => category.Path.Value);
+        Assert.Equal(expected: ["Quiz", "Quiz/Set1", "Quiz/Set2"], actual: created);
+        var questionCategories = plan.QuestionCategories()
+            .Select(path => path.Value);
+        Assert.Equal(expected: ["Quiz/Set1", "Quiz/Set2"], actual: questionCategories);
+    }
+
+    [Fact]
+    public void ExistingCategoryAbortsByDefault()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var moodle = new Fixtures();
+        moodle.Category("quiz");
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz), moodle.Snapshot());
+
+        Assert.False(plan.IsReady);
+        var conflict = Assert.Single(plan.Conflicts);
+        Assert.Equal(expected: ConflictKind.ExistingCategory, actual: conflict.Kind);
+        Assert.Equal(expected: ConflictResolution.Abort, actual: conflict.Resolution);
+        var blocker = Assert.Single(plan.Blockers);
+        Assert.Equal(expected: ApplyBlockerKind.ConflictAborted, actual: blocker.Kind);
+    }
+
+    [Fact]
+    public void ExistingCategoryWithCreateNewPicksTheFirstFreeCopyName()
+    {
+        var quiz = Fixtures.CreateQuiz(setCount: 2, subcategories: true);
+        var moodle = new Fixtures();
+        moodle.Category("Quiz");
+        moodle.Category("Quiz (2)");
+        var policy = Fixtures.Policy(category: ConflictResolution.CreateNew);
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz, policy), moodle.Snapshot());
+
+        Assert.True(plan.IsReady);
+        Assert.Equal(expected: "Quiz (3)", actual: plan.BaseCategory.Value);
+        Assert.All(plan.Questions, question => Assert.StartsWith(expectedStartString: "Quiz (3)/", actualString: question.Category.Value));
+        var xml = plan.CreateImportQuiz().ToMoodleXml(Language.En);
+        Assert.Contains(expectedSubstring: "$course$/top/Quiz (3)/Set1", actualString: xml);
+        Assert.DoesNotContain(expectedSubstring: "$course$/top/Quiz/", actualString: xml);
+    }
+
+    [Fact]
+    public void DuplicatesAreMatchedByIdNumberThenNameOnlyInsideTheTargetTree()
+    {
+        var quiz = Fixtures.CreateQuiz(questionsPerSet: 3);
+        var questions = quiz.QuestionSets[0].Questions;
+        var moodle = new Fixtures();
+        var target = moodle.Category("Quiz");
+        var elsewhere = moodle.Category("Other");
+        var byIdNumber = moodle.Question(target, name: "renamed", idNumber: questions[0].IdNumber.Value.Value);
+        var byName = moodle.Question(target, name: questions[1].Name);
+        moodle.Question(elsewhere, name: questions[2].Name, idNumber: questions[2].IdNumber.Value.Value);
+        var policy = Fixtures.Policy(category: ConflictResolution.CreateNew, duplicates: ConflictResolution.Skip);
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz, policy), moodle.Snapshot());
+
+        Assert.True(plan.IsReady);
+        Assert.Equal(expected: byIdNumber, actual: plan.Questions[0].ExistingQuestion.ValueOrThrow);
+        Assert.Equal(expected: "Quiz", actual: plan.Questions[0].Category.Value);
+        Assert.Equal(expected: byName, actual: plan.Questions[1].ExistingQuestion.ValueOrThrow);
+        Assert.True(plan.Questions[2].IsImported);
+        Assert.Equal(expected: "Quiz (2)", actual: plan.Questions[2].Category.Value);
+        var duplicates = plan.Conflicts.Single(conflict => conflict.Kind == ConflictKind.DuplicateQuestions);
+        Assert.Equal(expected: 2, actual: duplicates.Items.Count);
+        var imported = plan.CreateImportQuiz();
+        Assert.Single(imported.QuestionSets.SelectMany(set => set.Questions));
+    }
+
+    [Fact]
+    public void RerunWithSkipReusesEveryQuestionAndImportsNothing()
+    {
+        var quiz = Fixtures.CreateQuiz(questionsPerSet: 2);
+        var moodle = new Fixtures();
+        moodle.PreviouslyApplied(quiz);
+        var policy = Fixtures.Policy(
+            category: ConflictResolution.CreateNew,
+            duplicates: ConflictResolution.Skip,
+            quiz: ConflictResolution.CreateNew);
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz, policy), moodle.Snapshot());
+
+        Assert.True(plan.IsReady);
+        Assert.Equal(expected: 0, actual: plan.ImportCount);
+        Assert.Equal(expected: 2, actual: plan.ReuseCount);
+        Assert.Empty(plan.CategoriesToCreate);
+        Assert.Equal(expected: "Exam (2)", actual: plan.QuizTitle);
+        var kinds = plan.Conflicts.Select(conflict => conflict.Kind);
+        Assert.Equal(
+            expected: [ConflictKind.ExistingCategory, ConflictKind.DuplicateQuestions, ConflictKind.ExistingQuiz],
+            actual: kinds);
+    }
+
+    [Fact]
+    public void DuplicateQuestionsWithAbortBlock()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var moodle = new Fixtures();
+        moodle.PreviouslyApplied(quiz);
+        var policy = Fixtures.Policy(category: ConflictResolution.CreateNew, quiz: ConflictResolution.CreateNew);
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz, policy), moodle.Snapshot());
+
+        var blocker = Assert.Single(plan.Blockers);
+        Assert.Equal(expected: ApplyBlockerKind.ConflictAborted, actual: blocker.Kind);
+        Assert.Contains(expectedSubstring: nameof(ConflictKind.DuplicateQuestions), actualString: blocker.Message);
+    }
+
+    [Fact]
+    public void ExistingQuizTitleIsMatchedIgnoringCaseAndSpacesAndRenamedOnCreateNew()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var moodle = new Fixtures();
+        moodle.Quiz(" exam ", QuizEditability.LockedByAttempts);
+        moodle.Quiz("Exam (2)", QuizEditability.NotInspected);
+
+        var aborted = ApplyPlanner.Plan(Fixtures.Request(quiz), moodle.Snapshot());
+        var policy = Fixtures.Policy(quiz: ConflictResolution.CreateNew);
+        var renamed = ApplyPlanner.Plan(Fixtures.Request(quiz, policy), moodle.Snapshot());
+
+        Assert.False(aborted.IsReady);
+        var conflict = Assert.Single(aborted.Conflicts);
+        Assert.Equal(expected: ConflictKind.ExistingQuiz, actual: conflict.Kind);
+        Assert.Contains(expectedSubstring: "locked by student attempts", actualString: Assert.Single(conflict.Items));
+        Assert.True(renamed.IsReady);
+        Assert.Equal(expected: "Exam (3)", actual: renamed.QuizTitle);
+    }
+
+    [Fact]
+    public void MultilingualQuizzesUseOneBaseCategoryAndTitlePerLanguage()
+    {
+        var quiz = Fixtures.CreateQuiz(languages: [Language.Ro, Language.En]);
+        var request = Fixtures.Request(quiz) with
+        {
+            Language = Language.Ro,
+            QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, Language.Ro),
+        };
+
+        var targets = ApplyPlanner.Targets(request);
+
+        Assert.Equal(expected: "Quiz/ro", actual: targets.BaseCategory.Value);
+        Assert.Equal(expected: "Exam (RO)", actual: targets.QuizTitle);
+    }
+
+    [Fact]
+    public void CloseTimeMustFollowOpenTime()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var time = new MoodleWallClockTime(new DateTime(year: 2030, month: 1, day: 1, hour: 9, minute: 0, second: 0));
+        var settings = new MoodleQuizSettings
+        {
+            OpenTime = time,
+            CloseTime = time,
+        };
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz, settings: settings), new Fixtures().Snapshot());
+
+        var blocker = Assert.Single(plan.Blockers);
+        Assert.Equal(expected: ApplyBlockerKind.InvalidSettings, actual: blocker.Kind);
+    }
+
+    [Fact]
+    public void RandomSelectionNeedsEnoughNewQuestionsPerCategory()
+    {
+        var quiz = Fixtures.CreateQuiz(setCount: 2, questionsPerSet: 2, subcategories: true);
+        var settings = new MoodleQuizSettings
+        {
+            RandomQuestionsPerCategory = new RandomQuestionCount(3),
+        };
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz, settings: settings), new Fixtures().Snapshot());
+
+        Assert.Equal(expected: 2, actual: plan.Blockers.Count);
+        Assert.All(
+            plan.Blockers,
+            blocker => Assert.Equal(expected: ApplyBlockerKind.NotEnoughQuestionsForRandomSelection, actual: blocker.Kind));
+    }
+
+    [Fact]
+    public void RandomSelectionCannotReuseSkippedQuestions()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var moodle = new Fixtures();
+        moodle.PreviouslyApplied(quiz);
+        var policy = Fixtures.Policy(
+            category: ConflictResolution.CreateNew,
+            duplicates: ConflictResolution.Skip,
+            quiz: ConflictResolution.CreateNew);
+        var settings = new MoodleQuizSettings
+        {
+            RandomQuestionsPerCategory = new RandomQuestionCount(1),
+        };
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz, policy, settings), moodle.Snapshot());
+
+        Assert.Contains(plan.Blockers, blocker => blocker.Kind == ApplyBlockerKind.RandomSelectionWithReusedQuestions);
+    }
+
+    [Fact]
+    public void ExpectedSlotsCountRandomQuestionsPerCategory()
+    {
+        var quiz = Fixtures.CreateQuiz(setCount: 3, questionsPerSet: 4, subcategories: true);
+        var settings = new MoodleQuizSettings
+        {
+            RandomQuestionsPerCategory = new RandomQuestionCount(2),
+        };
+        var explicitPlan = ApplyPlanner.Plan(Fixtures.Request(quiz), new Fixtures().Snapshot());
+        var randomPlan = ApplyPlanner.Plan(Fixtures.Request(quiz, settings: settings), new Fixtures().Snapshot());
+
+        var explicitSlots = MoodleQuizApplier.ExpectedSlots(explicitPlan);
+        var randomSlots = MoodleQuizApplier.ExpectedSlots(randomPlan);
+
+        Assert.Equal(expected: 12, actual: explicitSlots.Total);
+        Assert.Equal(expected: 0, actual: explicitSlots.Random);
+        Assert.Equal(expected: 6, actual: randomSlots.Total);
+        Assert.Equal(expected: 6, actual: randomSlots.Random);
+    }
+
+    [Fact]
+    public void ReportListsStatusConflictsAndResolutions()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var moodle = new Fixtures();
+        moodle.PreviouslyApplied(quiz);
+        var policy = Fixtures.Policy(category: ConflictResolution.CreateNew, duplicates: ConflictResolution.Skip);
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz, policy), moodle.Snapshot());
+        var report = ApplyPlanReport.Render(plan);
+
+        Assert.Contains(expectedSubstring: "blocked", actualString: report);
+        Assert.Contains(expectedSubstring: "[ExistingCategory] -> create new", actualString: report);
+        Assert.Contains(expectedSubstring: "[DuplicateQuestions] -> skip", actualString: report);
+        Assert.Contains(expectedSubstring: "[ExistingQuiz] -> abort", actualString: report);
+        Assert.Contains(expectedSubstring: "reuse  a_s1q1", actualString: report);
+    }
+}
