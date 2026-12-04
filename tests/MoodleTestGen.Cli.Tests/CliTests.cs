@@ -22,13 +22,13 @@ public sealed class CliTests
     [Fact]
     public void XmlWritesSelectedLanguageToOutputDirectory()
     {
-        var output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var output = TemporaryDirectoryPath();
         var app = BuildApp();
         var runner = app.CreateRunner();
         var arguments = new[] { "xml", "arithmetic", "--language", "en", "--output", output };
         var result = runner.RunInMem(arguments);
         var fileName = "arithmetic-en.xml";
-        var outputPath = Path.Combine(output, fileName);
+        var outputPath = Path.Combine(path1: output, path2: fileName);
         var xml = File.ReadAllText(outputPath);
         Assert.Equal(expected: 0, actual: result.ExitCode);
         Assert.Contains(expectedSubstring: "What is 2 + 2?", actualString: xml);
@@ -38,13 +38,13 @@ public sealed class CliTests
     [Fact]
     public void XmlWithoutLanguageWritesEveryLanguage()
     {
-        var output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var output = TemporaryDirectoryPath();
         var app = BuildApp();
         var runner = app.CreateRunner();
         var arguments = new[] { "xml", "arithmetic", "--output", output };
         var result = runner.RunInMem(arguments);
-        var englishPath = Path.Combine(output, "arithmetic-en.xml");
-        var romanianPath = Path.Combine(output, "arithmetic-ro.xml");
+        var englishPath = Path.Combine(path1: output, path2: "arithmetic-en.xml");
+        var romanianPath = Path.Combine(path1: output, path2: "arithmetic-ro.xml");
         Assert.Equal(expected: 0, actual: result.ExitCode);
         Assert.True(File.Exists(englishPath));
         Assert.True(File.Exists(romanianPath));
@@ -67,6 +67,7 @@ public sealed class CliTests
     {
         var app = MoodleTestGenApp.CreateBuilder(args: []);
         Assert.Throws<ArgumentException>(() => app.AddQuiz("../escape", ConfigureArithmeticQuiz));
+        Assert.Throws<ArgumentException>(() => app.AddQuiz("unsafe:name", ConfigureArithmeticQuiz));
         app.AddQuiz("arithmetic", ConfigureArithmeticQuiz);
         Assert.Throws<ArgumentException>(() => app.AddQuiz("arithmetic", ConfigureArithmeticQuiz));
     }
@@ -74,13 +75,13 @@ public sealed class CliTests
     [Fact]
     public async Task ConfigurationFlagsSupportEqualsForm()
     {
-        var output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var output = TemporaryDirectoryPath();
         var outputFlag = $"--output-directory={output}";
         var app = MoodleTestGenApp.CreateBuilder(args: ["xml", "arithmetic", "--language=en", outputFlag]);
         app.AddQuiz("arithmetic", ConfigureArithmeticQuiz);
         var exitCode = await app.RunAsync();
         Assert.Equal(expected: 0, actual: exitCode);
-        var xmlPath = Path.Combine(output, "arithmetic-en.xml");
+        var xmlPath = Path.Combine(path1: output, path2: "arithmetic-en.xml");
         Assert.True(File.Exists(xmlPath));
         Directory.Delete(output, recursive: true);
     }
@@ -88,13 +89,13 @@ public sealed class CliTests
     [Fact]
     public async Task ConfigurationFlagsAreRemovedBeforeCommandParsing()
     {
-        var output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var output = TemporaryDirectoryPath();
         var arguments = new[] { "xml", "arithmetic", "--output-directory", output };
         var app = MoodleTestGenApp.CreateBuilder(args: arguments);
         app.AddQuiz("arithmetic", ConfigureArithmeticQuiz);
         var exitCode = await app.RunAsync();
         Assert.Equal(expected: 0, actual: exitCode);
-        var xmlPath = Path.Combine(output, "arithmetic-en.xml");
+        var xmlPath = Path.Combine(path1: output, path2: "arithmetic-en.xml");
         Assert.True(File.Exists(xmlPath));
         Directory.Delete(output, recursive: true);
     }
@@ -126,10 +127,10 @@ public sealed class CliTests
     [Fact]
     public void ConfigurationUsesJsonThenLocalThenEnvironmentThenCliFlags()
     {
-        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var root = TemporaryDirectoryPath();
         Directory.CreateDirectory(root);
-        var basePath = Path.Combine(root, "appsettings.json");
-        var localPath = Path.Combine(root, "appsettings.Local.json");
+        var basePath = Path.Combine(path1: root, path2: "appsettings.json");
+        var localPath = Path.Combine(path1: root, path2: "appsettings.Local.json");
         File.WriteAllText(path: basePath, contents: "{\"Output\":{\"Directory\":\"base\"}}");
         File.WriteAllText(path: localPath, contents: "{\"Output\":{\"Directory\":\"local\"}}");
         var flags = new[] { "--output-directory", "cli" };
@@ -151,6 +152,14 @@ public sealed class CliTests
         var app = MoodleTestGenApp.CreateBuilder(args: []);
         app.AddQuiz("arithmetic", ConfigureArithmeticQuiz);
         return app;
+    }
+
+    private static string TemporaryDirectoryPath()
+    {
+        var tempDirectory = Path.GetTempPath();
+        var uniqueId = Guid.NewGuid();
+        var uniqueName = uniqueId.ToString("N");
+        return Path.Combine(path1: tempDirectory, path2: uniqueName);
     }
 
     private static void ConfigureArithmeticQuiz(QuizBuilder quiz)

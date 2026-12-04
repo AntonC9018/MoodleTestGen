@@ -45,7 +45,8 @@ public sealed class MoodleTestGenApp
     public MoodleTestGenApp AddQuiz(string name, Action<QuizBuilder> configure)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        var containsInvalidFileNameCharacter = name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0;
+        var containsInvalidFileNameCharacter = name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            || name.Any(character => character < ' ' || "<>:\"/\\|?*".Contains(character));
         if (containsInvalidFileNameCharacter)
         {
             throw new ArgumentException("Quiz name must be a valid file name.", nameof(name));
@@ -222,7 +223,7 @@ public sealed class MoodleTestGenApp
                 {
                     Directory.CreateDirectory(output);
                     var fileName = $"{quiz}-{selectedLanguage}.xml";
-                    var outputPath = Path.Combine(output, fileName);
+                    var outputPath = Path.Combine(path1: output, path2: fileName);
                     var temporaryFileName = $".{fileName}.{Guid.NewGuid():N}.tmp";
                     var temporaryPath = Path.Combine(path1: output, path2: temporaryFileName);
                     try

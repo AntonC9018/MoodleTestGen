@@ -171,7 +171,7 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
         {
             throw new ArgumentException("The requested export language is not configured for this quiz.");
         }
-        var root = new XElement("quiz");
+        var root = new XElement(name: "quiz");
         foreach (var set in QuestionSets)
         {
             var path = XmlOptions.CategoryPathSelector(XmlOptions.BaseCategory, set);
@@ -186,11 +186,11 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
     }
     private XElement Category(FullCategoryPath path, Language language)
     {
-        var root = new XElement("question");
-        root.Add(new XAttribute("type", "category"));
+        var root = new XElement(name: "question");
+        root.Add(new XAttribute(name: "type", value: "category"));
         root.Add(Element(name: "idnumber", value: ""));
         var pathText = $"$course$/top/{path.Value}";
-        var category = new XElement("category");
+        var category = new XElement(name: "category");
         category.Add(Element(name: "text", value: pathText));
         root.Add(category);
         var info = XmlOptions.CategoryInfo.Formatted("info", language, XmlOptions.HtmlConverterOptions);
@@ -200,11 +200,11 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
     private XElement Question(QuizQuestion question, Language language)
     {
         var type = question is MultiChoice ? "multichoice" : "essay";
-        var root = new XElement("question");
-        root.Add(new XAttribute("type", type));
-            var idNumber = question.IdNumber.HasValue
-                ? question.IdNumber.Value.Value
-                : DefaultIdNumber(question.Name);
+        var root = new XElement(name: "question");
+        root.Add(new XAttribute(name: "type", value: type));
+        var idNumber = question.IdNumber.HasValue
+            ? question.IdNumber.Value.Value
+            : DefaultIdNumber(question.Name);
         var nameText = Element(name: "text", value: question.Name);
         root.Add(new XElement(name: "name", content: nameText));
         root.Add(Element(name: "idnumber", value: idNumber));
@@ -242,18 +242,18 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
             root.Add(correctFeedback);
             root.Add(partialFeedback);
             root.Add(incorrectFeedback);
-            root.Add(new XElement("shownumcorrect"));
+            root.Add(new XElement(name: "shownumcorrect"));
             var positiveTotal = multi.Answers
                 .Where(answer => answer.Fraction > 0)
                 .Sum(answer => answer.Fraction);
             foreach (var answer in multi.Answers)
             {
-                var answerElement = new XElement("answer");
+                var answerElement = new XElement(name: "answer");
                 var fraction = !multi.Single && answer.Fraction > 0
                     ? answer.Fraction * 100m / positiveTotal
                     : answer.Fraction;
-                answerElement.Add(new XAttribute("fraction", fraction));
-                answerElement.Add(new XAttribute("format", "html"));
+                answerElement.Add(new XAttribute(name: "fraction", value: fraction));
+                answerElement.Add(new XAttribute(name: "format", value: "html"));
                 var answerText = answer.Text.ToHtml(language, XmlOptions.HtmlConverterOptions);
                 answerElement.Add(Element(name: "text", value: answerText));
                 var answerFeedback = answer.Feedback.Formatted("feedback", language, XmlOptions.HtmlConverterOptions);
@@ -314,8 +314,8 @@ internal static class TextXmlExtensions
     public static XElement Formatted(this TextInDifferentFormats text, string element, Language language,
         HtmlConverterOptions options)
     {
-        var formatted = new XElement(element);
-        formatted.Add(new XAttribute("format", "html"));
+        var formatted = new XElement(name: element);
+        formatted.Add(new XAttribute(name: "format", value: "html"));
         var html = text.ToHtml(language, options);
         formatted.Add(new XElement(name: "text", content: html));
         return formatted;
