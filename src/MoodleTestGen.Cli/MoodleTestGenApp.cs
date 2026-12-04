@@ -50,7 +50,7 @@ public sealed class MoodleTestGenApp
         {
             throw new ArgumentException("Quiz name must be a valid file name without path separators.", nameof(name));
         }
-        if (_quizzes.Any(quiz => string.Equals(quiz.Name, name, StringComparison.Ordinal)))
+        if (_quizzes.Any(quiz => string.Equals(quiz.Name, name, StringComparison.OrdinalIgnoreCase)))
         {
             throw new ArgumentException("A quiz with this name is already registered.", nameof(name));
         }
@@ -75,7 +75,8 @@ public sealed class MoodleTestGenApp
     {
         var quizDictionary = _quizzes.ToDictionary(
             keySelector: quiz => quiz.Name,
-            elementSelector: quiz => quiz.Quiz);
+            elementSelector: quiz => quiz.Quiz,
+            comparer: StringComparer.OrdinalIgnoreCase);
         var state = new AppState(quizDictionary, _configuration);
         var runner = new AppRunner<Commands>();
         runner.UseDependencyResolver(new AppStateResolver(state));
