@@ -112,6 +112,40 @@ public sealed class PrintTests
     }
 
     [Fact]
+    public void ExactLanguageCodeIsPrintedInsteadOfDefaultLanguageRichText()
+    {
+        var builder = new QuizBuilder();
+        builder.Languages(languages: [Language.Ro]);
+        builder.QuestionSet(name: "Set", configure: set =>
+        {
+            set.Essay(question =>
+            {
+                question.Name("q");
+                question.Grade(1);
+                question.Question(configure: text =>
+                {
+                    text.Text(value: "Default rich");
+                    text.Code(value: "Romanian code", language: Language.Ro);
+                });
+            });
+        });
+        var quiz = builder.Build("Quiz");
+        var variant = SingleVariantFor(quiz);
+        var context = new PrintExamContext(
+            Quiz: quiz,
+            Variant: variant,
+            Language: Language.Ro,
+            Duration: TimeSpan.FromMinutes(value: 1),
+            GradingScale: OptionalGradingScale.Null);
+
+        var model = DefaultPrintExamModelMapper.Map(context);
+
+        var printedText = model.Questions[0].Text;
+        Assert.Contains(expectedSubstring: "Romanian code", actualString: printedText);
+        Assert.DoesNotContain(expectedSubstring: "Default rich", actualString: printedText);
+    }
+
+    [Fact]
     public void TamperedCachedBundleIsReplacedBeforeUse()
     {
         var previousOverride = Environment.GetEnvironmentVariable("DOCX_CONVERSION_IMPL_DIR");

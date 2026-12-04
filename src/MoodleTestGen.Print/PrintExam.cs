@@ -233,23 +233,41 @@ public static class DefaultPrintExamModelMapper
             Questions: questions);
     }
 
+    /// <summary>
+    /// Picks the text to print, preferring the requested language over the default language,
+    /// and rich text over code within the same language:
+    /// exact-language rich text, else exact-language code,
+    /// else default-language rich text, else default-language code.
+    /// </summary>
     private static string TextFor(TextInDifferentFormats text, Language language)
     {
-        var richText = text.RichTextByLanguage.Find(language);
-        if (richText is not null)
+        var exactRichText = text.RichTextByLanguage.FindExact(language);
+        if (exactRichText is not null)
         {
-            var runs = new StringBuilder();
-            richText.ToDocxRunsXml(runs, new());
-            return $"||{runs}||";
+            return RunsPlaceholder(exactRichText);
         }
-        var code = text.CodeByLanguage.Find(language);
-        if (code is null)
+        var exactCode = text.CodeByLanguage.FindExact(language);
+        if (exactCode is not null)
         {
-            return "";
+            return RunsPlaceholder(Text(exactCode));
         }
-        var codeRuns = new StringBuilder();
-        var codeRichText = Text(code);
-        codeRichText.ToDocxRunsXml(codeRuns, new());
-        return $"||{codeRuns}||";
+        var defaultRichText = text.RichTextByLanguage.FindExact(default);
+        if (defaultRichText is not null)
+        {
+            return RunsPlaceholder(defaultRichText);
+        }
+        var defaultCode = text.CodeByLanguage.FindExact(default);
+        if (defaultCode is not null)
+        {
+            return RunsPlaceholder(Text(defaultCode));
+        }
+        return "";
+    }
+
+    private static string RunsPlaceholder(IRichTextNode richText)
+    {
+        var runs = new StringBuilder();
+        richText.ToDocxRunsXml(runs, new());
+        return $"||{runs}||";
     }
 }
