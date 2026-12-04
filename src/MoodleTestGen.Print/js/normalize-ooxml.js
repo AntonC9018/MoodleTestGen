@@ -77,12 +77,47 @@ function normalizeMalformedTextElement(doc, textElement, partName) {
     }
 
     const outerRunProperties = getDirectChildElement(placeholderRun, W_NS, "rPr");
-    const replacements = createReplacementNodes(doc, textElement, outerRunProperties);
+    const siblings = getRunContentSiblings(placeholderRun, textElement);
+    const replacements = [
+        ...createRunAround(doc, siblings.before, outerRunProperties),
+        ...createReplacementNodes(doc, textElement, outerRunProperties),
+        ...createRunAround(doc, siblings.after, outerRunProperties),
+    ];
 
     for (const replacement of replacements) {
         runParent.insertBefore(replacement, placeholderRun);
     }
     runParent.removeChild(placeholderRun);
+}
+
+// Splits the run's content (everything but w:rPr) into the nodes before and after the repaired w:t.
+function getRunContentSiblings(run, textElement) {
+    const before = [];
+    const after = [];
+    let target = before;
+    for (const child of Array.from(run.childNodes)) {
+        if (child === textElement) {
+            target = after;
+        } else if (!isElement(child, W_NS, "rPr")) {
+            target.push(child);
+        }
+    }
+    return { before, after };
+}
+
+function createRunAround(doc, contentNodes, outerRunProperties) {
+    if (contentNodes.length === 0) {
+        return [];
+    }
+
+    const run = doc.createElementNS(W_NS, "w:r");
+    if (outerRunProperties != null) {
+        run.appendChild(outerRunProperties.cloneNode(true));
+    }
+    for (const node of contentNodes) {
+        run.appendChild(node.cloneNode(true));
+    }
+    return [run];
 }
 
 function createReplacementNodes(doc, textElement, outerRunProperties) {

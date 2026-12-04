@@ -39,6 +39,17 @@ test("preserves text and lifted element ordering", () => {
     assert.match(output, /before .*one.* middle .*two.* after/);
 });
 
+test("preserves sibling run content around a repaired text element", () => {
+    const input = `<w:document ${W_NS_ATTR}><w:body><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Head</w:t><w:br/><w:t xml:space="preserve"><w:r><w:t>Mid</w:t></w:r></w:t><w:t>Tail</w:t></w:r></w:p></w:body></w:document>`;
+
+    const output = normalizeXmlPart(input, "word/document.xml");
+
+    assert.equal(countMalformedTextElements(output), 0);
+    assert.match(
+        output,
+        /<w:r><w:rPr><w:b\/><\/w:rPr><w:t>Head<\/w:t><w:br\/><\/w:r><w:r><w:rPr><w:b\/><\/w:rPr><w:t>Mid<\/w:t><\/w:r><w:r><w:rPr><w:b\/><\/w:rPr><w:t>Tail<\/w:t><\/w:r>/);
+});
+
 test("normalizes only word XML parts inside a docx package", () => {
     const malformedDocument = `<w:document ${W_NS_ATTR}><w:body><w:p><w:r><w:t><w:r><w:t>Text</w:t></w:r></w:t></w:r></w:p></w:body></w:document>`;
     const validStyles = `<w:styles ${W_NS_ATTR}/>`;
