@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using Anton.Utilities.RichText;
 using Anton.Utilities.RichText.Docx;
+using Anton.Utilities.Wrappers;
 using MoodleTestGen;
 using static Anton.Utilities.RichText.RichTextFactory;
 
@@ -15,27 +16,16 @@ public readonly record struct PointsRange(int From, int ToInclusive)
 
 public readonly record struct ScoreRelation(int Grade, PointsRange Points);
 
-public sealed class GradingScale
+[Wrapper(OptionalType = typeof(OptionalGradingScale))]
+public readonly partial record struct GradingScale(ImmutableArray<ScoreRelation> Value)
 {
-    public IReadOnlyList<ScoreRelation> Relations { get; }
+    public ImmutableArray<ScoreRelation> Value { get; } = Validate(Value);
 
-    public GradingScale(IEnumerable<ScoreRelation> relations)
-    {
-        Relations = relations.ToImmutableArray();
-        Debug.Assert(Relations.Count > 0);
-        Debug.Assert(Relations.All(relation => relation.Points.From <= relation.Points.ToInclusive));
-        for (var relationIndex = 0; relationIndex < Relations.Count; relationIndex++)
-        {
-            for (var otherIndex = relationIndex + 1; otherIndex < Relations.Count; otherIndex++)
-            {
-                Debug.Assert(!RangesOverlap(Relations[relationIndex].Points, Relations[otherIndex].Points));
-            }
-        }
-    }
+    public IReadOnlyList<ScoreRelation> Relations => Value;
 
     public int? GradeFor(int points)
     {
-        foreach (var relation in Relations)
+        foreach (var relation in Value)
         {
             if (relation.Points.Contains(points))
             {
@@ -45,16 +35,35 @@ public sealed class GradingScale
         return null;
     }
 
-    private static bool RangesOverlap(PointsRange first, PointsRange second) =>
-        first.From <= second.ToInclusive && second.From <= first.ToInclusive;
+    private static ImmutableArray<ScoreRelation> Validate(ImmutableArray<ScoreRelation> relations)
+    {
+        Debug.Assert(!relations.IsDefaultOrEmpty);
+        Debug.Assert(relations.All(relation => relation.Points.From <= relation.Points.ToInclusive));
+        for (var relationIndex = 0; relationIndex < relations.Length; relationIndex++)
+        {
+            for (var otherIndex = relationIndex + 1; otherIndex < relations.Length; otherIndex++)
+            {
+                Debug.Assert(!RangesOverlap(relations[relationIndex].Points, relations[otherIndex].Points));
+            }
+        }
+        return relations;
+    }
+
+    private static bool RangesOverlap(PointsRange first, PointsRange second)
+    {
+        if (first.From > second.ToInclusive)
+        {
+            return false;
+        }
+        if (second.From > first.ToInclusive)
+        {
+            return false;
+        }
+        return true;
+    }
 }
 
-public readonly record struct OptionalGradingScale(GradingScale Value)
-{
-    public bool HasValue => Value is not null;
-    public static OptionalGradingScale Null => default;
-    public static OptionalGradingScale Some(GradingScale value) => new(value);
-}
+public readonly partial record struct OptionalGradingScale;
 
 public sealed record PrintExamVariant(int Index, IReadOnlyList<QuizQuestion> Questions);
 
@@ -149,10 +158,10 @@ public sealed record PrintExamOptions
 
 public sealed class PrintExamPipeline<TModel>(PrintExamOptions options, Func<PrintExamContext, TModel> modelMapper)
 {
+    /// <summary>Renders the DOCX files only; the returned PDF paths are where a conversion would write.</summary>
     public async Task<IReadOnlyList<DocxPdfFile>> PrintAsync(
         Quiz quiz,
         string outputDirectory,
-        IDocxPdfConverter? pdfConverter = null,
         CancellationToken cancellationToken = default)
     {
         Debug.Assert(options.Duration >= TimeSpan.Zero);
@@ -180,11 +189,22 @@ public sealed class PrintExamPipeline<TModel>(PrintExamOptions options, Func<Pri
             var pdfPath = Path.ChangeExtension(path: docxPath, extension: ".pdf");
             outputs.Add(new DocxPdfFile(InputPath: docxPath, OutputPath: pdfPath));
         }
-        if (pdfConverter is not null)
-        {
-            var batch = new DocxPdfBatch(Files: outputs);
-            await pdfConverter.ConvertAsync(batch, cancellationToken);
-        }
+        return outputs;
+    }
+
+    /// <summary>Renders the DOCX files and converts them to PDF with the given converter.</summary>
+    public async Task<IReadOnlyList<DocxPdfFile>> PrintAsync(
+        Quiz quiz,
+        string outputDirectory,
+        IDocxPdfConverter pdfConverter,
+        CancellationToken cancellationToken = default)
+    {
+        var outputs = await PrintAsync(
+            quiz: quiz,
+            outputDirectory: outputDirectory,
+            cancellationToken: cancellationToken);
+        var batch = new DocxPdfBatch(Files: outputs);
+        await pdfConverter.ConvertAsync(batch, cancellationToken);
         return outputs;
     }
 }

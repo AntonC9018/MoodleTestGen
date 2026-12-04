@@ -280,11 +280,16 @@ public sealed class MoodleTestGenApp
                 var pipeline = new PrintExamPipeline<DefaultPrintExamModel>(
                     options,
                     DefaultPrintExamModelMapper.Map);
-                var generated = await pipeline.PrintAsync(
-                    quiz: model,
-                    outputDirectory: output,
-                    pdfConverter: converter,
-                    cancellationToken: cancellationToken);
+                var generated = converter is null
+                    ? await pipeline.PrintAsync(
+                        quiz: model,
+                        outputDirectory: output,
+                        cancellationToken: cancellationToken)
+                    : await pipeline.PrintAsync(
+                        quiz: model,
+                        outputDirectory: output,
+                        pdfConverter: converter,
+                        cancellationToken: cancellationToken);
                 var commandConsole = console ?? throw new InvalidOperationException();
                 foreach (var file in generated)
                 {
