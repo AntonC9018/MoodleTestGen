@@ -15,14 +15,17 @@ public interface IDocxPdfConverter : IAsyncDisposable
 
 public static class DocxPdfConversion
 {
+    /// <param name="processTimeout">The time limit of each LibreOffice run; the default value means 10 minutes.</param>
     public static async Task<IDocxPdfConverter> CreateDefaultAsync(
         string? libreOfficePath = null,
+        TimeSpan processTimeout = default,
         CancellationToken cancellationToken = default)
     {
         var resolvedLibreOffice = FindExecutable(
             executablePath: libreOfficePath,
             pathExecutable: "soffice");
         cancellationToken.ThrowIfCancellationRequested();
+        var timeout = ProcessRunner.ResolveTimeout(processTimeout);
         if (OperatingSystem.IsWindows())
         {
             var wordConverter = WordComPdfConverter.TryCreate();
@@ -35,7 +38,7 @@ public static class DocxPdfConversion
                     {
                         // FallbackPdfConverter assumes ownership and disposes this converter.
 #pragma warning disable CA2000
-                        fallbackLibreOffice = new LibreOfficePdfConverter(resolvedLibreOffice);
+                        fallbackLibreOffice = new LibreOfficePdfConverter(executablePath: resolvedLibreOffice, timeout: timeout);
 #pragma warning restore CA2000
                         var fallbackConverter = new FallbackPdfConverter(
                             primary: wordConverter,
@@ -56,7 +59,7 @@ public static class DocxPdfConversion
         }
         if (resolvedLibreOffice is not null)
         {
-            return new LibreOfficePdfConverter(resolvedLibreOffice);
+            return new LibreOfficePdfConverter(executablePath: resolvedLibreOffice, timeout: timeout);
         }
         throw new InvalidOperationException("LibreOffice (soffice) was not found on PATH.");
     }
@@ -129,7 +132,7 @@ public static class DocxPdfConversion
         }
     }
 
-    private sealed class LibreOfficePdfConverter(string executablePath) : IDocxPdfConverter
+    private sealed class LibreOfficePdfConverter(string executablePath, TimeSpan timeout) : IDocxPdfConverter
     {
         public async Task ConvertAsync(DocxPdfBatch batch, CancellationToken cancellationToken = default)
         {
@@ -184,6 +187,7 @@ public static class DocxPdfConversion
                 var result = await ProcessRunner.RunAsync(
                     startInfo: startInfo,
                     writeInputAsync: null,
+                    timeout: timeout,
                     cancellationToken: cancellationToken);
                 if (result.ExitCode != 0)
                 {

@@ -27,10 +27,12 @@ public static class DocxTemplateRenderer
             extension: ".cjs");
     }
 
+    /// <param name="timeout">The Node.js process time limit; the default value means 10 minutes.</param>
     public static async Task RenderAsync<TModel>(
         string templatePath,
         string outputPath,
         TModel model,
+        TimeSpan timeout = default,
         CancellationToken cancellationToken = default)
     {
         var scriptPath = GetBundlePath();
@@ -58,6 +60,7 @@ public static class DocxTemplateRenderer
                     utf8Json: stdin,
                     value: model,
                     cancellationToken: token),
+                timeout: ProcessRunner.ResolveTimeout(timeout),
                 cancellationToken: cancellationToken);
         }
         catch (Win32Exception exception)

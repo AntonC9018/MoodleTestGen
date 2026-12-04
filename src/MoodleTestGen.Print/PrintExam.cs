@@ -159,6 +159,9 @@ public sealed record PrintExamOptions
     public Language Language { get; init; } = Language.En;
     public OptionalGradingScale GradingScale { get; init; }
     public IVariantSplitter VariantSplitter { get; init; } = new SingleVariant();
+
+    /// <summary>The time limit of the Node.js rendering of each variant; the default value means 10 minutes.</summary>
+    public TimeSpan ProcessTimeout { get; init; }
 }
 
 public sealed class PrintExamPipeline<TModel>(PrintExamOptions options, Func<PrintExamContext, TModel> modelMapper)
@@ -190,6 +193,7 @@ public sealed class PrintExamPipeline<TModel>(PrintExamOptions options, Func<Pri
                 templatePath: options.TemplatePath,
                 outputPath: docxPath,
                 model: model,
+                timeout: options.ProcessTimeout,
                 cancellationToken: cancellationToken);
             var pdfPath = Path.ChangeExtension(path: docxPath, extension: ".pdf");
             outputs.Add(new DocxPdfFile(InputPath: docxPath, OutputPath: pdfPath));

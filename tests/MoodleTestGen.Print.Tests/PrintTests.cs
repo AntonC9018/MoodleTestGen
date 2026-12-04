@@ -243,6 +243,29 @@ public sealed class PrintTests
     }
 
     [Fact]
+    public async Task ProcessRunnerKillsAndThrowsTimeoutExceptionOnExpiry()
+    {
+        var startInfo = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "node",
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        startInfo.ArgumentList.Add("-e");
+        startInfo.ArgumentList.Add("setTimeout(()=>{},60000)");
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+        await Assert.ThrowsAsync<TimeoutException>(() => ProcessRunner.RunAsync(
+            startInfo: startInfo,
+            writeInputAsync: null,
+            timeout: TimeSpan.FromMilliseconds(value: 300),
+            cancellationToken: CancellationToken.None));
+
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(value: 30));
+    }
+
+    [Fact]
     public void LibreOfficeBatchChunkingHandlesEmptyAndMoreThanTwoHundredFiles()
     {
         var emptyBatch = new DocxPdfBatch(Files: Array.Empty<DocxPdfFile>());
