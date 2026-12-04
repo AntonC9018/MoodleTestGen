@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using CommandDotNet;
 using Microsoft.Extensions.Configuration;
 using MoodleTestGen;
+using MoodleTestGen.Print;
 
 namespace MoodleTestGen.Cli;
 
@@ -147,7 +148,8 @@ public sealed class MoodleTestGenApp
             ["--moodle-storage-state-path"] = "Moodle:StorageStatePath",
             ["--output-directory"] = "Output:Directory",
             ["--word-path"] = "Tools:WordPath",
-            ["--libreoffice-path"] = "Tools:LibreOfficePath"
+            ["--libreoffice-path"] = "Tools:LibreOfficePath",
+            ["--print-template"] = "Print:TemplatePath"
         };
 
     private sealed record RegisteredQuiz(string Name, Quiz Quiz);
@@ -238,6 +240,72 @@ public sealed class MoodleTestGenApp
                             File.Delete(temporaryPath);
                         }
                     }
+                }
+            }
+        }
+
+        [Command("print")]
+        public async Task Print(
+            [Operand] string quiz,
+            [Option('o', "output")] string? output = null,
+            [Option('t', "template")] string? template = null,
+            [Option('l', "language")] string? language = null,
+            [Option("duration")] string duration = "01:00:00",
+            [Option("pdf")] bool pdf = false,
+            IConsole? console = null,
+            CancellationToken cancellationToken = default)
+        {
+            var state = _state;
+            var model = state.Quizzes[quiz];
+            output ??= state.Configuration["Output:Directory"] ?? "out";
+            template ??= state.Configuration["Print:TemplatePath"];
+            if (string.IsNullOrWhiteSpace(template))
+            {
+                template = PrintTemplates.GetSampleTemplatePath();
+            }
+            var printLanguage = model.Languages[0];
+            if (language is not null)
+            {
+                printLanguage = Language.Parse(language);
+            }
+            var options = new PrintExamOptions
+            {
+                TemplatePath = template,
+                Duration = TimeSpan.Parse(duration),
+                Language = printLanguage,
+            };
+            IDocxPdfConverter? converter = null;
+            try
+            {
+                if (pdf)
+                {
+                    converter = await DocxPdfConversion.CreateDefaultAsync(
+                        libreOfficePath: state.Configuration["Tools:LibreOfficePath"],
+                        cancellationToken: cancellationToken);
+                }
+                var pipeline = new PrintExamPipeline<DefaultPrintExamModel>(
+                    options,
+                    DefaultPrintExamModelMapper.Map);
+                var generated = await pipeline.PrintAsync(
+                    quiz: model,
+                    outputDirectory: output,
+                    pdfConverter: converter,
+                    cancellationToken: cancellationToken);
+                var commandConsole = console ?? throw new InvalidOperationException();
+                foreach (var file in generated)
+                {
+                    commandConsole.WriteLine(file.InputPath);
+                    if (pdf)
+                    {
+                        commandConsole.WriteLine(file.OutputPath);
+                    }
+                }
+            }
+            finally
+            {
+                if (converter is not null)
+                {
+                    await converter.DisposeAsync();
                 }
             }
         }

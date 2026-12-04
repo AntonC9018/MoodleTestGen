@@ -33,12 +33,20 @@ app.AddQuiz("arithmetic", quiz =>
 return await app.RunAsync();
 ```
 
-List configured quizzes or export one as Moodle XML:
+List configured quizzes, export Moodle XML, or print the sample exam template:
 
 ```sh
 dotnet run -- list
 dotnet run -- xml arithmetic --language en --output ./out
+dotnet run -- print arithmetic --output ./out
+dotnet run -- print arithmetic --output ./out --pdf
 ```
+
+`print` writes a DOCX for each selected Variant. It uses the embedded neutral sample template by
+default; pass `--template ./exam-template.docx` to use a custom `.docx` template. `--duration`
+accepts a `TimeSpan` such as `01:30:00`. Add `--pdf` to convert generated DOCX files with
+Microsoft Word on Windows when available, or LibreOffice (`soffice`) otherwise. Node.js must be
+available on `PATH` for DOCX rendering.
 
 Runtime settings load from `appsettings.json`, `appsettings.Local.json`, user secrets, environment
 variables prefixed with `MOODLETESTGEN__`, and command-line flags.
