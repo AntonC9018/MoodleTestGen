@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using CommandDotNet;
 using Microsoft.Extensions.Configuration;
 using MoodleTestGen;
+using MoodleTestGen.Print;
 
 namespace MoodleTestGen.Cli;
 
@@ -45,17 +46,11 @@ public sealed class MoodleTestGenApp
     public MoodleTestGenApp AddQuiz(string name, Action<QuizBuilder> configure)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        var containsInvalidFileNameCharacter = name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
-            || name.Any(character => character < ' ' || "<>:\"/\\|?*".Contains(character));
-        if (containsInvalidFileNameCharacter)
+        if (!QuizName.IsValid(name))
         {
-            throw new ArgumentException("Quiz name must be a valid file name.", nameof(name));
+            throw new ArgumentException("Quiz name must be a valid file name without path separators.", nameof(name));
         }
-        if (name.Contains('/') || name.Contains('\\'))
-        {
-            throw new ArgumentException("Quiz name must not contain path separators.", nameof(name));
-        }
-        if (_quizzes.Any(quiz => string.Equals(quiz.Name, name, StringComparison.Ordinal)))
+        if (_quizzes.Any(quiz => string.Equals(quiz.Name, name, StringComparison.OrdinalIgnoreCase)))
         {
             throw new ArgumentException("A quiz with this name is already registered.", nameof(name));
         }
@@ -80,7 +75,8 @@ public sealed class MoodleTestGenApp
     {
         var quizDictionary = _quizzes.ToDictionary(
             keySelector: quiz => quiz.Name,
-            elementSelector: quiz => quiz.Quiz);
+            elementSelector: quiz => quiz.Quiz,
+            comparer: StringComparer.OrdinalIgnoreCase);
         var state = new AppState(quizDictionary, _configuration);
         var runner = new AppRunner<Commands>();
         runner.UseDependencyResolver(new AppStateResolver(state));
@@ -147,7 +143,8 @@ public sealed class MoodleTestGenApp
             ["--moodle-storage-state-path"] = "Moodle:StorageStatePath",
             ["--output-directory"] = "Output:Directory",
             ["--word-path"] = "Tools:WordPath",
-            ["--libreoffice-path"] = "Tools:LibreOfficePath"
+            ["--libreoffice-path"] = "Tools:LibreOfficePath",
+            ["--print-template"] = "Print:TemplatePath"
         };
 
     private sealed record RegisteredQuiz(string Name, Quiz Quiz);
@@ -238,6 +235,77 @@ public sealed class MoodleTestGenApp
                             File.Delete(temporaryPath);
                         }
                     }
+                }
+            }
+        }
+
+        [Command("print")]
+        public async Task Print(
+            [Operand] string quiz,
+            [Option('o', "output")] string? output = null,
+            [Option('t', "template")] string? template = null,
+            [Option('l', "language")] string? language = null,
+            [Option("duration")] string duration = "01:00:00",
+            [Option("pdf")] bool pdf = false,
+            IConsole? console = null,
+            CancellationToken cancellationToken = default)
+        {
+            var state = _state;
+            var model = state.Quizzes[quiz];
+            output ??= state.Configuration["Output:Directory"] ?? "out";
+            template ??= state.Configuration["Print:TemplatePath"];
+            if (string.IsNullOrWhiteSpace(template))
+            {
+                template = PrintTemplates.GetSampleTemplatePath();
+            }
+            var printLanguage = model.Languages[0];
+            if (language is not null)
+            {
+                printLanguage = Language.Parse(language);
+            }
+            var options = new PrintExamOptions
+            {
+                TemplatePath = template,
+                Duration = TimeSpan.Parse(duration),
+                Language = printLanguage,
+            };
+            IDocxPdfConverter? converter = null;
+            try
+            {
+                if (pdf)
+                {
+                    converter = await DocxPdfConversion.CreateDefaultAsync(
+                        libreOfficePath: state.Configuration["Tools:LibreOfficePath"],
+                        cancellationToken: cancellationToken);
+                }
+                var pipeline = new PrintExamPipeline<DefaultPrintExamModel>(
+                    options,
+                    DefaultPrintExamModelMapper.Map);
+                var generated = converter is null
+                    ? await pipeline.PrintAsync(
+                        quiz: model,
+                        outputDirectory: output,
+                        cancellationToken: cancellationToken)
+                    : await pipeline.PrintAsync(
+                        quiz: model,
+                        outputDirectory: output,
+                        pdfConverter: converter,
+                        cancellationToken: cancellationToken);
+                var commandConsole = console ?? throw new InvalidOperationException();
+                foreach (var file in generated)
+                {
+                    commandConsole.WriteLine(file.InputPath);
+                    if (pdf)
+                    {
+                        commandConsole.WriteLine(file.OutputPath);
+                    }
+                }
+            }
+            finally
+            {
+                if (converter is not null)
+                {
+                    await converter.DisposeAsync();
                 }
             }
         }

@@ -18,6 +18,16 @@ public sealed class PerLanguage<T> where T : class
     public bool IsEmpty => Values.Count == 0;
     public int Count => Values.Count;
 
+    /// <summary>Returns the value registered for exactly this language, without the default-language fallback.</summary>
+    public T? FindExact(Language language)
+    {
+        if (Values.TryGetValue(language, out var value))
+        {
+            return value;
+        }
+        return null;
+    }
+
     public T? Find(Language language)
     {
         if (Values.TryGetValue(language, out var value))

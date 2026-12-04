@@ -2,6 +2,7 @@
   <PropertyGroup><PackageId>MoodleTestGen.Cli</PackageId><Description>Command line runner for MoodleTestGen drivers.</Description></PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../MoodleTestGen/MoodleTestGen.csproj" />
+    <ProjectReference Include="../MoodleTestGen.Print/MoodleTestGen.Print.csproj" />
     <None Include="README.md" Pack="true" PackagePath="/" />
     <PackageReference Include="CommandDotNet" Version="8.1.1" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.0" />

@@ -73,6 +73,14 @@ public sealed class CliTests
     }
 
     [Fact]
+    public void AddQuizRejectsNamesDifferingOnlyByCase()
+    {
+        var app = MoodleTestGenApp.CreateBuilder(args: []);
+        app.AddQuiz("arithmetic", ConfigureArithmeticQuiz);
+        Assert.Throws<ArgumentException>(() => app.AddQuiz("Arithmetic", ConfigureArithmeticQuiz));
+    }
+
+    [Fact]
     public async Task ConfigurationFlagsSupportEqualsForm()
     {
         var output = TemporaryDirectoryPath();

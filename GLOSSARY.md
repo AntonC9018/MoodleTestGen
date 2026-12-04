@@ -14,3 +14,7 @@
 A Quiz is the source for language-specific Moodle XML, Print Exams, and their Variants. Moodle XML
 places questions into Question Bank Categories; a Moodle Quiz can then use those questions. A
 Print Exam may include a Grading Scale. Public APIs use “Quiz”, never “Test”.
+
+`MoodleTestGen.Print` renders each Variant from a typed model mapper and a DOCX template. Its
+default template contains only neutral sample text; applications can configure their own template
+and optionally convert generated DOCX files to PDF.
