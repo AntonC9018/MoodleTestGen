@@ -91,11 +91,14 @@ internal static class EmbeddedResourceCache
         if (OperatingSystem.IsWindows())
         {
             Directory.CreateDirectory(directory);
+            return;
         }
-        else
-        {
-            Directory.CreateDirectory(path: directory, unixCreateMode: PrivateDirectoryMode);
-        }
+        Directory.CreateDirectory(path: directory, unixCreateMode: PrivateDirectoryMode);
+        // The directory may have existed already, possibly writable by others.
+        // chmod only succeeds for the owner (or root), so this also proves we own the directory;
+        // let it throw otherwise. A 0700 directory we own cannot be modified by anyone else,
+        // so nobody can swap the hash-verified file before an external tool opens it.
+        File.SetUnixFileMode(path: directory, mode: PrivateDirectoryMode);
     }
 
     private static void WritePrivateFile(string path, byte[] bytes)

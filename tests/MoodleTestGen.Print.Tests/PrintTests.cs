@@ -201,6 +201,48 @@ public sealed class PrintTests
     }
 
     [Fact]
+    public void ExistingCacheDirectoryWithLoosePermissionsIsMadePrivate()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        var previousCache = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
+        var previousOverride = Environment.GetEnvironmentVariable("DOCX_CONVERSION_IMPL_DIR");
+        var cacheName = $"moodle-test-gen-loose-{Guid.NewGuid():N}";
+        var cacheRoot = Path.Combine(path1: Path.GetTempPath(), path2: cacheName);
+        try
+        {
+            Environment.SetEnvironmentVariable(variable: "DOCX_CONVERSION_IMPL_DIR", value: null);
+            Environment.SetEnvironmentVariable(variable: "XDG_CACHE_HOME", value: cacheRoot);
+            var cacheDirectory = EmbeddedResourceCache.SelectCacheDirectory();
+            Directory.CreateDirectory(cacheDirectory);
+            var looseMode = UnixFileMode.UserRead
+                | UnixFileMode.UserWrite
+                | UnixFileMode.UserExecute
+                | UnixFileMode.GroupWrite
+                | UnixFileMode.OtherWrite;
+            File.SetUnixFileMode(path: cacheDirectory, mode: looseMode);
+
+            var bundlePath = DocxTemplateRenderer.GetBundlePath();
+
+            var expectedMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            var bundleDirectory = Path.GetDirectoryName(bundlePath)!;
+            var actualMode = File.GetUnixFileMode(bundleDirectory);
+            Assert.Equal(expected: expectedMode, actual: actualMode);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable: "XDG_CACHE_HOME", value: previousCache);
+            Environment.SetEnvironmentVariable(variable: "DOCX_CONVERSION_IMPL_DIR", value: previousOverride);
+            if (Directory.Exists(cacheRoot))
+            {
+                Directory.Delete(path: cacheRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public void LibreOfficeBatchChunkingHandlesEmptyAndMoreThanTwoHundredFiles()
     {
         var emptyBatch = new DocxPdfBatch(Files: Array.Empty<DocxPdfFile>());

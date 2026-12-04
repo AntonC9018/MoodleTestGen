@@ -10,8 +10,8 @@ tree embedded inside `MoodleTestGen.Print` (`MoodleTestGen.Print.docx-conversion
 - **Entry point:** `js/index.js`
 - **Output artifact:** `js/dist/docx-conversion.cjs`
 - **Embedded resource LogicalName:** `MoodleTestGen.Print.docx-conversion.cjs`
-- **Output size (bytes):** `452023`
-- **Output SHA-256:** `162e0f288ba315077600233590df8b5a24188c18ce74cd10962ee8139d7bf70b`
+- **Output size (bytes):** `452370`
+- **Output SHA-256:** `656cd46a3566a1c8ef098b76e27739ff838a39bb51bdf5fff614d4541d042d09`
 - **Combined NuGet license expression:** `MIT AND ISC AND Zlib`
 
 Build command (executed inside `src/MoodleTestGen.Print/js/`):
@@ -24,7 +24,7 @@ esbuild index.js --bundle --platform=node --format=cjs --target=node20 --minify 
 
 | File | Size (bytes) | SHA-256 |
 | --- | ---: | --- |
-| `js/index.js` | 3175 | `2af1348f836c1fa11701d918c76344294de2ec0b637ef68c5772c2f12c1891f4` |
+| `js/index.js` | 4069 | `96628e260ff02ea7e4ef4682737d687590af39e65cd600d88d4388af9578d468` |
 | `js/normalize-ooxml.js` | 7126 | `548d774e8d191524a65d5b8bd3076ff17154cd74df9195c3ef92289cdfbedd62` |
 | `js/package.json` | 613 | `0494baa65c385a7c84736c77f4774aa9f1adf75633c09066eb32be6583b5992d` |
 | `js/package-lock.json` | 20950 | `d87be8a7e4d6152f87f5f43006fd714f02e1a8452144d43f807a0e9281824e47` |
