@@ -14,7 +14,9 @@
   "scripts": {
     "start": "node index.js",
     "test": "node --test",
-    "bundle": "esbuild index.js --bundle --platform=node --format=cjs --target=node20 --minify --outfile=dist/docx-conversion.cjs"
+    "bundle:js": "esbuild index.js --bundle --platform=node --format=cjs --target=node20 --minify --outfile=dist/docx-conversion.cjs",
+    "notices": "node scripts/notices.mjs",
+    "bundle": "npm run bundle:js && npm run notices"
   },
   "devDependencies": {
     "esbuild": "0.28.2"
