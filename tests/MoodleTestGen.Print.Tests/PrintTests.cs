@@ -78,7 +78,7 @@ public sealed class PrintTests
             Environment.SetEnvironmentVariable(variable: "XDG_CACHE_HOME", value: expected);
             var expectedRelativePath = $"MoodleTestGen{Path.DirectorySeparatorChar}Print";
             var expectedCachePath = Path.Combine(path1: expected, path2: expectedRelativePath);
-            var actualCachePath = DocxTemplateRenderer.SelectCacheDirectory();
+            var actualCachePath = EmbeddedResourceCache.SelectCacheDirectory();
             Assert.Equal(expected: expectedCachePath, actual: actualCachePath);
         }
         finally
@@ -108,6 +108,61 @@ public sealed class PrintTests
         finally
         {
             Environment.SetEnvironmentVariable(variable: "DOCX_CONVERSION_IMPL_DIR", value: previous);
+        }
+    }
+
+    [Fact]
+    public void TamperedCachedBundleIsReplacedBeforeUse()
+    {
+        var previousOverride = Environment.GetEnvironmentVariable("DOCX_CONVERSION_IMPL_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable(variable: "DOCX_CONVERSION_IMPL_DIR", value: null);
+            var path = DocxTemplateRenderer.GetBundlePath();
+            var original = File.ReadAllBytes(path);
+            File.WriteAllText(path: path, contents: "process.exit(1);");
+
+            var secondPath = DocxTemplateRenderer.GetBundlePath();
+
+            Assert.Equal(expected: path, actual: secondPath);
+            Assert.Equal(expected: original, actual: File.ReadAllBytes(path));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable: "DOCX_CONVERSION_IMPL_DIR", value: previousOverride);
+        }
+    }
+
+    [Fact]
+    public void CacheDirectoryIsPrivateOnUnix()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        var previousCache = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
+        var previousOverride = Environment.GetEnvironmentVariable("DOCX_CONVERSION_IMPL_DIR");
+        var cacheName = $"moodle-test-gen-private-{Guid.NewGuid():N}";
+        var cacheRoot = Path.Combine(path1: Path.GetTempPath(), path2: cacheName);
+        try
+        {
+            Environment.SetEnvironmentVariable(variable: "DOCX_CONVERSION_IMPL_DIR", value: null);
+            Environment.SetEnvironmentVariable(variable: "XDG_CACHE_HOME", value: cacheRoot);
+            var bundlePath = DocxTemplateRenderer.GetBundlePath();
+
+            var expectedMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            var bundleDirectory = Path.GetDirectoryName(bundlePath)!;
+            var directoryMode = File.GetUnixFileMode(bundleDirectory);
+            Assert.Equal(expected: expectedMode, actual: directoryMode);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable: "XDG_CACHE_HOME", value: previousCache);
+            Environment.SetEnvironmentVariable(variable: "DOCX_CONVERSION_IMPL_DIR", value: previousOverride);
+            if (Directory.Exists(cacheRoot))
+            {
+                Directory.Delete(path: cacheRoot, recursive: true);
+            }
         }
     }
 
