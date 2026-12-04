@@ -7,6 +7,18 @@
 - **Question Bank Category**: a Moodle category that contains imported questions. A category path
   selector maps each Question Set to a category path.
 - **Moodle Quiz**: a live Moodle activity that can use questions from Question Bank Categories.
+- **Moodle Quiz Slot**: one position in a Moodle Quiz, holding either a specific question or a
+  random question drawn from a Question Bank Category.
+- **Preflight**: the read-only pass over a Moodle course that finds what already exists before
+  anything changes.
+- **Apply Plan**: the result of Preflight: the categories, questions and Moodle Quiz that applying
+  a Quiz would create or reuse, plus any Conflicts.
+- **Conflict**: existing Moodle content that collides with an Apply Plan: an existing Question Bank
+  Category, duplicate questions, or a Moodle Quiz with the same title.
+- **Conflict Policy**: the chosen resolution for each kind of Conflict: abort, create new, or skip
+  (reuse the existing questions).
+- **Diagnostics Bundle**: the screenshot, page HTML, browser trace and event log written when an
+  apply step fails.
 - **Print Exam**: a printable document generated from a Quiz.
 - **Variant**: one of the alternative question arrangements in a Print Exam.
 - **Grading Scale**: a mapping from points earned to a grade for a Print Exam.
@@ -14,6 +26,10 @@
 A Quiz is the source for language-specific Moodle XML, Print Exams, and their Variants. Moodle XML
 places questions into Question Bank Categories; a Moodle Quiz can then use those questions. A
 Print Exam may include a Grading Scale. Public APIs use “Quiz”, never “Test”.
+
+Applying a Quiz to Moodle starts with Preflight, which produces an Apply Plan. The Conflict Policy
+decides whether each Conflict blocks the plan. Applying the plan imports Moodle XML and fills the
+Moodle Quiz Slots; a failed step stops the apply and leaves a Diagnostics Bundle.
 
 `MoodleTestGen.Print` renders each Variant from a typed model mapper and a DOCX template. Its
 default template contains only neutral sample text; applications can configure their own template
