@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
+using System.Collections.Frozen;
 using Anton.Utilities.RichText;
 using Anton.Utilities.RichText.Html;
 
@@ -11,17 +12,19 @@ public readonly record struct WithLanguage<T>(Language Language, T Value);
 public sealed class PerLanguage<T> where T : class
 {
     private readonly Dictionary<Language, T> _values = new();
+    private FrozenDictionary<Language, T>? _frozenValues;
 
-    public bool IsEmpty => _values.Count == 0;
-    public int Count => _values.Count;
+    private IReadOnlyDictionary<Language, T> Values => _frozenValues is null ? _values : _frozenValues;
+    public bool IsEmpty => Values.Count == 0;
+    public int Count => Values.Count;
 
     public T? Find(Language language)
     {
-        if (_values.TryGetValue(language, out var value))
+        if (Values.TryGetValue(language, out var value))
         {
             return value;
         }
-        if (_values.TryGetValue(default, out value))
+        if (Values.TryGetValue(default, out value))
         {
             return value;
         }
@@ -30,14 +33,29 @@ public sealed class PerLanguage<T> where T : class
 
     public void AddOrReplace(Language language, T value)
     {
+        if (_frozenValues is not null)
+        {
+            throw new InvalidOperationException("Built quiz text cannot be changed.");
+        }
         _values[language] = value;
+    }
+
+    internal PerLanguage<T> Snapshot()
+    {
+        var snapshot = new PerLanguage<T>();
+        foreach (var (language, value) in _values)
+        {
+            snapshot._values.Add(language, value);
+        }
+        snapshot._frozenValues = snapshot._values.ToFrozenDictionary();
+        return snapshot;
     }
 }
 
 public sealed class TextInDifferentFormats
 {
-    public PerLanguage<IRichTextNode> RichTextByLanguage { get; } = new();
-    public PerLanguage<string> CodeByLanguage { get; } = new();
+    public PerLanguage<IRichTextNode> RichTextByLanguage { get; private set; } = new();
+    public PerLanguage<string> CodeByLanguage { get; private set; } = new();
 
     public bool IsNull => RichTextByLanguage.IsEmpty && CodeByLanguage.IsEmpty;
     public TextInDifferentFormats Text(string value, Language language = default)
@@ -58,6 +76,15 @@ public sealed class TextInDifferentFormats
     {
         CodeByLanguage.AddOrReplace(language, value);
         return this;
+    }
+
+    internal TextInDifferentFormats Snapshot()
+    {
+        return new TextInDifferentFormats
+        {
+            RichTextByLanguage = RichTextByLanguage.Snapshot(),
+            CodeByLanguage = CodeByLanguage.Snapshot()
+        };
     }
 
     internal bool Has(Language language)
@@ -85,14 +112,22 @@ public sealed class TextInDifferentFormats
     }
 }
 
-public abstract record QuizQuestion(string Name, decimal Grade, string? IdNumber)
+public readonly record struct QuestionId(string Value);
+
+public readonly record struct OptionalQuestionId(QuestionId Value, bool HasValue)
+{
+    public static OptionalQuestionId Null => default;
+    public static OptionalQuestionId Some(QuestionId value) => new(value, HasValue: true);
+}
+
+public abstract record QuizQuestion(string Name, decimal Grade, OptionalQuestionId IdNumber)
 {
     public TextInDifferentFormats QuestionText { get; init; } = new();
     public TextInDifferentFormats GeneralFeedback { get; init; } = new();
 }
 public sealed record MultiChoiceAnswer(TextInDifferentFormats Text, decimal Fraction, TextInDifferentFormats Feedback);
 public sealed record MultiChoice(string QuestionName, decimal QuestionGrade,
-    IReadOnlyList<MultiChoiceAnswer> Answers, string? OverrideIdNumber = null)
+    IReadOnlyList<MultiChoiceAnswer> Answers, OptionalQuestionId OverrideIdNumber = default)
     : QuizQuestion(Name: QuestionName, Grade: QuestionGrade, IdNumber: OverrideIdNumber)
 {
     public bool ShuffleAnswers { get; init; }
@@ -101,7 +136,8 @@ public sealed record MultiChoice(string QuestionName, decimal QuestionGrade,
     public required TextInDifferentFormats PartiallyCorrectFeedback { get; init; }
     public required TextInDifferentFormats IncorrectFeedback { get; init; }
 }
-public sealed record Essay(string QuestionName, decimal QuestionGrade, string? OverrideIdNumber = null)
+public sealed record Essay(string QuestionName, decimal QuestionGrade,
+    OptionalQuestionId OverrideIdNumber = default)
     : QuizQuestion(Name: QuestionName, Grade: QuestionGrade, IdNumber: OverrideIdNumber);
 public sealed record QuestionSet(string Name, IReadOnlyList<QuizQuestion> Questions);
 public delegate FullCategoryPath CategoryPathSelector(BaseCategoryPath baseCategory, QuestionSet questionSet);
@@ -152,10 +188,10 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
     {
         var root = new XElement("question");
         root.Add(new XAttribute("type", "category"));
-        root.Add(Element("idnumber", ""));
+        root.Add(Element(name: "idnumber", value: ""));
         var pathText = $"$course$/top/{path.Value}";
         var category = new XElement("category");
-        category.Add(Element("text", pathText));
+        category.Add(Element(name: "text", value: pathText));
         root.Add(category);
         var info = XmlOptions.CategoryInfo.Formatted("info", language, XmlOptions.HtmlConverterOptions);
         root.Add(info);
@@ -166,26 +202,28 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
         var type = question is MultiChoice ? "multichoice" : "essay";
         var root = new XElement("question");
         root.Add(new XAttribute("type", type));
-        var idNumber = question.IdNumber ?? DefaultIdNumber(question.Name);
-        var nameText = Element("text", question.Name);
-        root.Add(new XElement("name", nameText));
-        root.Add(Element("idnumber", idNumber));
+            var idNumber = question.IdNumber.HasValue
+                ? question.IdNumber.Value.Value
+                : DefaultIdNumber(question.Name);
+        var nameText = Element(name: "text", value: question.Name);
+        root.Add(new XElement(name: "name", content: nameText));
+        root.Add(Element(name: "idnumber", value: idNumber));
         var questionText = question.QuestionText.Formatted("questiontext", language, XmlOptions.HtmlConverterOptions);
         var generalFeedback = question.GeneralFeedback.Formatted("generalfeedback", language, XmlOptions.HtmlConverterOptions);
         root.Add(questionText);
         root.Add(generalFeedback);
-        root.Add(Element("defaultgrade", question.Grade));
+        root.Add(Element(name: "defaultgrade", value: question.Grade));
         var penalty = question is MultiChoice ? "0.3333333" : "0";
-        root.Add(Element("penalty", penalty));
-        root.Add(Element("hidden", 0));
+        root.Add(Element(name: "penalty", value: penalty));
+        root.Add(Element(name: "hidden", value: 0));
         if (question is MultiChoice multi)
         {
             var singleText = multi.Single ? "true" : "false";
-            root.Add(Element("single", singleText));
+            root.Add(Element(name: "single", value: singleText));
             var shuffleAnswers = multi.ShuffleAnswers ? "true" : "false";
-            root.Add(Element("shuffleanswers", shuffleAnswers));
-            root.Add(Element("answernumbering", "abc"));
-            root.Add(Element("showstandardinstruction", 1));
+            root.Add(Element(name: "shuffleanswers", value: shuffleAnswers));
+            root.Add(Element(name: "answernumbering", value: "abc"));
+            root.Add(Element(name: "showstandardinstruction", value: 1));
             var correctFeedback = Feedback(
                 name: "correctfeedback",
                 text: multi.CorrectFeedback,
@@ -217,7 +255,7 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
                 answerElement.Add(new XAttribute("fraction", fraction));
                 answerElement.Add(new XAttribute("format", "html"));
                 var answerText = answer.Text.ToHtml(language, XmlOptions.HtmlConverterOptions);
-                answerElement.Add(Element("text", answerText));
+                answerElement.Add(Element(name: "text", value: answerText));
                 var answerFeedback = answer.Feedback.Formatted("feedback", language, XmlOptions.HtmlConverterOptions);
                 answerElement.Add(answerFeedback);
                 root.Add(answerElement);
@@ -225,15 +263,15 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
         }
         else
         {
-            root.Add(Element("responseformat", "monospaced"));
-            root.Add(Element("responserequired", 1));
-            root.Add(Element("responsefieldlines", 40));
-            root.Add(Element("minwordlimit", ""));
-            root.Add(Element("maxwordlimit", ""));
-            root.Add(Element("attachments", 0));
-            root.Add(Element("attachmentsrequired", 0));
-            root.Add(Element("maxbytes", 0));
-            root.Add(Element("filetypeslist", ""));
+            root.Add(Element(name: "responseformat", value: "monospaced"));
+            root.Add(Element(name: "responserequired", value: 1));
+            root.Add(Element(name: "responsefieldlines", value: 40));
+            root.Add(Element(name: "minwordlimit", value: ""));
+            root.Add(Element(name: "maxwordlimit", value: ""));
+            root.Add(Element(name: "attachments", value: 0));
+            root.Add(Element(name: "attachmentsrequired", value: 0));
+            root.Add(Element(name: "maxbytes", value: 0));
+            root.Add(Element(name: "filetypeslist", value: ""));
             root.Add(Formatted(name: "graderinfo", text: "", format: "html"));
             root.Add(Formatted(name: "responsetemplate", text: "", format: "html"));
         }
@@ -252,7 +290,7 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
     {
         var element = new XElement(name);
         element.Add(new XAttribute("format", format));
-        element.Add(Element("text", text));
+        element.Add(Element(name: "text", value: text));
         return element;
     }
     private static XElement Element(string name, object value)
@@ -261,7 +299,7 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
         element.Add(value);
         return element;
     }
-    private static string DefaultIdNumber(string name)
+    internal static string DefaultIdNumber(string name)
     {
         var data = Encoding.UTF8.GetBytes(name);
         var hash = SHA256.HashData(data);
@@ -279,7 +317,7 @@ internal static class TextXmlExtensions
         var formatted = new XElement(element);
         formatted.Add(new XAttribute("format", "html"));
         var html = text.ToHtml(language, options);
-        formatted.Add(new XElement("text", html));
+        formatted.Add(new XElement(name: "text", content: html));
         return formatted;
     }
 }
@@ -322,16 +360,12 @@ public sealed class QuizBuilder
     }
     public Quiz Build(string name = "quiz")
     {
-        if (_languages.Count == 0)
-        {
-            _languages.UnionWith([Language.En]);
-        }
-        if (_sets.Count == 0)
-        {
-            _sets.Add(new QuestionSetBuilder("Default"));
-        }
-        var sets = new List<QuestionSet>(_sets.Count);
-        foreach (var setBuilder in _sets)
+        var languagesToBuild = _languages.Count == 0 ? new HashSet<Language> { Language.En } : _languages;
+        IReadOnlyList<QuestionSetBuilder> setBuilders = _sets.Count == 0
+            ? new[] { new QuestionSetBuilder("Default") }
+            : _sets;
+        var sets = new List<QuestionSet>(setBuilders.Count);
+        foreach (var setBuilder in setBuilders)
         {
             sets.Add(setBuilder.Build());
         }
@@ -346,9 +380,14 @@ public sealed class QuizBuilder
                 var alphabetKey = AlphabetKey(index: currentIndex, totalCount: questionCount);
                 currentIndex++;
                 var questionName = $"{alphabetKey}_{question.Name}";
-                var renamedQuestion = question with
+                var stableIdName = $"{set.Name}/{question.Name}";
+                var snapshottedQuestion = SnapshotQuestion(question);
+                var renamedQuestion = snapshottedQuestion with
                 {
                     Name = questionName,
+                    IdNumber = question.IdNumber.HasValue
+                        ? question.IdNumber
+                        : OptionalQuestionId.Some(new QuestionId(Quiz.DefaultIdNumber(stableIdName))),
                 };
                 renamedQuestions.Add(renamedQuestion);
             }
@@ -359,13 +398,22 @@ public sealed class QuizBuilder
             renamedSets.Add(renamedSet);
         }
         var allQuestions = renamedSets.SelectMany(set => set.Questions);
-        var validationMessages = allQuestions.SelectMany(question => Validate(question, _languages));
-        var errors = validationMessages.ToArray();
-        if (errors.Length != 0)
+        var validationMessages = allQuestions.SelectMany(question => Validate(question, languagesToBuild));
+        var errors = validationMessages.ToList();
+        foreach (var group in allQuestions.GroupBy(question => question.IdNumber.Value.Value, StringComparer.Ordinal))
+        {
+            if (group.Count() > 1)
+            {
+                errors.Add($"Question id '{group.Key}' is used more than once in the quiz.");
+            }
+        }
+        if (errors.Count != 0)
         {
             throw new InvalidOperationException(string.Join(Environment.NewLine, errors));
         }
-        var languages = _languages.OrderBy(language => language.ToString()).ToArray();
+        var languages = languagesToBuild
+            .OrderBy(language => language.ToString())
+            .ToArray();
         var xmlOptions = _options.Build();
         return new Quiz(name, renamedSets, languages, xmlOptions);
     }
@@ -379,6 +427,32 @@ public sealed class QuizBuilder
         }
         return set;
     }
+
+    private static QuizQuestion SnapshotQuestion(QuizQuestion question)
+    {
+        var snapshot = question with
+        {
+            QuestionText = question.QuestionText.Snapshot(),
+            GeneralFeedback = question.GeneralFeedback.Snapshot(),
+        };
+        if (snapshot is MultiChoice multi)
+        {
+            return multi with
+            {
+                Answers = multi.Answers
+                    .Select(answer => answer with
+                    {
+                        Text = answer.Text.Snapshot(),
+                        Feedback = answer.Feedback.Snapshot(),
+                    })
+                    .ToArray(),
+                CorrectFeedback = multi.CorrectFeedback.Snapshot(),
+                PartiallyCorrectFeedback = multi.PartiallyCorrectFeedback.Snapshot(),
+                IncorrectFeedback = multi.IncorrectFeedback.Snapshot(),
+            };
+        }
+        return snapshot;
+    }
     private static IEnumerable<string> Validate(QuizQuestion question, IEnumerable<Language> languages)
     {
         foreach (var language in languages)
@@ -389,6 +463,14 @@ public sealed class QuizBuilder
             }
             if (question is MultiChoice mc)
             {
+                if (mc.Answers.Count == 0)
+                {
+                    yield return $"Multi-choice question '{question.Name}' has no answers.";
+                }
+                if (!mc.Answers.Any(answer => answer.Fraction > 0))
+                {
+                    yield return $"Multi-choice question '{question.Name}' has no positive-fraction answer.";
+                }
                 for (var index = 0; index < mc.Answers.Count; index++)
                 {
                     if (!mc.Answers[index].Text.Has(language))
@@ -436,10 +518,10 @@ public sealed class MoodleXmlOptionsBuilder
             BaseCategory = BaseCategory,
             CategoryPathSelector = CategoryPathSelector,
             HtmlConverterOptions = HtmlConverterOptions,
-            CorrectFeedback = CorrectFeedback,
-            PartiallyCorrectFeedback = PartiallyCorrectFeedback,
-            IncorrectFeedback = IncorrectFeedback,
-            CategoryInfo = CategoryInfo
+            CorrectFeedback = CorrectFeedback.Snapshot(),
+            PartiallyCorrectFeedback = PartiallyCorrectFeedback.Snapshot(),
+            IncorrectFeedback = IncorrectFeedback.Snapshot(),
+            CategoryInfo = CategoryInfo.Snapshot()
         };
     }
 }
@@ -472,7 +554,7 @@ public sealed class MultiChoiceBuilder
 {
     private string _name = "question";
     private decimal _grade = 1;
-    private string? _idNumber;
+    private OptionalQuestionId _idNumber;
     private readonly List<MultiChoiceAnswer> _answers = new();
     private bool _multipleResponse;
     private readonly TextInDifferentFormats _text = new();
@@ -492,7 +574,7 @@ public sealed class MultiChoiceBuilder
     }
     public MultiChoiceBuilder IdNumber(string value)
     {
-        _idNumber = value;
+        _idNumber = OptionalQuestionId.Some(new QuestionId(value));
         return this;
     }
     public MultiChoiceBuilder MultipleResponse(bool enabled = true)
@@ -583,7 +665,7 @@ public sealed class EssayBuilder
 {
     private string _name = "question";
     private decimal _grade = 1;
-    private string? _idNumber;
+    private OptionalQuestionId _idNumber;
     private readonly TextInDifferentFormats _text = new();
     public EssayBuilder Name(string value)
     {
@@ -597,7 +679,7 @@ public sealed class EssayBuilder
     }
     public EssayBuilder IdNumber(string value)
     {
-        _idNumber = value;
+        _idNumber = OptionalQuestionId.Some(new QuestionId(value));
         return this;
     }
     public EssayBuilder Question(Action<TextInDifferentFormats> configure)

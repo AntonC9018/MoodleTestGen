@@ -18,6 +18,119 @@ public sealed class QuizBuilderTests
     }
 
     [Fact]
+    public void BuildCanBeRepeatedWithoutChangingBuilderAndIdsIgnoreQuestionPosition()
+    {
+        static void ConfigureFirst(EssayBuilder question)
+        {
+            question.Name("first");
+            question.Question(text => text.Text("First."));
+        }
+        static void ConfigureSecond(EssayBuilder question)
+        {
+            question.Name("second");
+            question.Question(text => text.Text("Second."));
+        }
+        static Quiz Create(bool reverse)
+        {
+            var builder = new QuizBuilder();
+            builder.Languages(Language.En);
+            if (reverse)
+            {
+                builder.Essay(ConfigureSecond);
+            }
+            builder.Essay(ConfigureFirst);
+            if (!reverse)
+            {
+                builder.Essay(ConfigureSecond);
+            }
+            return builder.Build();
+        }
+        static Dictionary<string, string> IdsByName(Quiz quiz)
+        {
+            return quiz.QuestionSets
+                .SelectMany(set => set.Questions)
+                .ToDictionary(
+                keySelector: question => question.Name[2..],
+                elementSelector: question => question.IdNumber.Value.Value);
+        }
+        static void ConfigureRepeat(EssayBuilder question)
+        {
+            question.Name("repeat");
+            question.Question(text => text.Text("Text."));
+        }
+
+        var firstOrder = IdsByName(Create(reverse: false));
+        var reversed = IdsByName(Create(reverse: true));
+        Assert.Equal(expected: firstOrder["first"], actual: reversed["first"]);
+        Assert.Equal(expected: firstOrder["second"], actual: reversed["second"]);
+
+        var builder = new QuizBuilder();
+        builder.Essay(ConfigureRepeat);
+        var firstBuildXml = builder.Build().ToMoodleXml(Language.En);
+        var secondBuildXml = builder.Build().ToMoodleXml(Language.En);
+        Assert.Equal(expected: firstBuildXml, actual: secondBuildXml);
+    }
+
+    [Fact]
+    public void MultiChoiceRequiresAnswersAndAtLeastOnePositiveFraction()
+    {
+        QuizBuilder Create(bool addAnswer)
+        {
+            var builder = new QuizBuilder();
+            builder.MultiChoice(question =>
+            {
+                question.Question(ConfigureMultiChoiceText);
+                if (addAnswer)
+                {
+                    question.Answer(ConfigureWrongAnswer);
+                }
+            });
+            return builder;
+        }
+
+        static void ConfigureWrongAnswer(AnswerBuilder answer)
+        {
+            answer.Text("No");
+            answer.Wrong();
+        }
+        static void ConfigureMultiChoiceText(TextInDifferentFormats text)
+        {
+            text.Text("Pick one.");
+        }
+        var noAnswerBuilder = Create(addAnswer: false);
+        var noAnswers = Assert.Throws<InvalidOperationException>(() => noAnswerBuilder.Build());
+        Assert.Contains(expectedSubstring: "no answers", actualString: noAnswers.Message);
+        var answeredBuilder = Create(addAnswer: true);
+        var noCorrectAnswer = Assert.Throws<InvalidOperationException>(() => answeredBuilder.Build());
+        Assert.Contains(expectedSubstring: "no positive-fraction answer", actualString: noCorrectAnswer.Message);
+    }
+
+    [Fact]
+    public void BuiltQuizTextIsSnapshottedFromBuilderCallbacks()
+    {
+        TextInDifferentFormats? sourceText = null;
+        var builder = new QuizBuilder();
+        builder.Essay(question =>
+        {
+            question.Name("snapshot");
+            question.Question(text =>
+            {
+                text.Text("Before build.");
+                sourceText = text;
+            });
+        });
+
+        var quiz = builder.Build();
+        sourceText!.Text("After build.");
+        var xml = quiz.ToMoodleXml(Language.En);
+
+        Assert.Contains(expectedSubstring: "Before build.", actualString: xml);
+        Assert.DoesNotContain(expectedSubstring: "After build.", actualString: xml);
+        var builtText = quiz.QuestionSets[0].Questions[0].QuestionText;
+        Assert.Throws<InvalidOperationException>(() => builtText.Text("Mutation."));
+    }
+
+    [Fact]
     public void OptionalAnswerFeedbackMayBeMissing()
     {
         var builder = new QuizBuilder();
