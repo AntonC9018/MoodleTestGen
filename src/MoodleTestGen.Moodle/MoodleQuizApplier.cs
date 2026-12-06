@@ -283,7 +283,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             var path = Path.Combine(path1: directory.FullName, path2: fileName);
             await File.WriteAllTextAsync(path: path, contents: xml, cancellationToken: cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            await new QuestionImportPage(_session).ImportAsync(plan.Request.CourseId, path);
+            await new QuestionImportPage(_session).ImportAsync(plan.Request.CourseId, path, cancellationToken);
         }
         finally
         {
@@ -414,11 +414,8 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var editPage = new QuizEditPage(_session);
-        if (settings.ShuffleQuestions)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            await editPage.SetShuffleQuestionsAsync(quiz, shuffle: true);
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        await editPage.SetShuffleQuestionsAsync(quiz, shuffle: settings.ShuffleQuestions);
         if (settings.MaximumGrade.HasValue)
         {
             cancellationToken.ThrowIfCancellationRequested();

@@ -14,34 +14,52 @@ internal sealed class QuestionImportPage(MoodleBrowserSession session)
 
     private IPage Page => session.Page;
 
-    public async Task ImportAsync(MoodleCourseId course, string xmlFilePath)
+    public async Task ImportAsync(
+        MoodleCourseId course,
+        string xmlFilePath,
+        CancellationToken cancellationToken = default)
     {
-        await session.GotoAsync(relativeUrl: MoodleUrls.Import(course), expectedPageId: MoodleSelectors.PageIds.Import);
+        cancellationToken.ThrowIfCancellationRequested();
+        await session.GotoAsync(
+            relativeUrl: MoodleUrls.Import(course),
+            expectedPageId: MoodleSelectors.PageIds.Import,
+            cancellationToken: cancellationToken);
         var expandAll = Page.Locator(MoodleSelectors.Page.ExpandAll);
-        if (await expandAll.CountAsync() > 0)
+        if (await TaskCancellation.AwaitAsync(expandAll.CountAsync(), cancellationToken) > 0)
         {
-            await expandAll.First.ClickAsync();
+            await TaskCancellation.AwaitAsync(expandAll.First.ClickAsync(), cancellationToken);
         }
-        await Page.Locator(Selectors.FormatXml).CheckAsync();
-        await Page.Locator(Selectors.CategoryFromFile).CheckAsync();
-        await Page.Locator(Selectors.ContextFromFile).CheckAsync();
-        await Page.Locator(Selectors.MatchGrades).SelectOptionAsync(MatchGradesError);
-        await Page.Locator(Selectors.StopOnError).SelectOptionAsync(StopOnError);
-        await UploadAsync(xmlFilePath);
+        cancellationToken.ThrowIfCancellationRequested();
+        await TaskCancellation.AwaitAsync(
+            Page.Locator(Selectors.FormatXml).CheckAsync(),
+            cancellationToken);
+        await TaskCancellation.AwaitAsync(
+            Page.Locator(Selectors.CategoryFromFile).CheckAsync(),
+            cancellationToken);
+        await TaskCancellation.AwaitAsync(
+            Page.Locator(Selectors.ContextFromFile).CheckAsync(),
+            cancellationToken);
+        await TaskCancellation.AwaitAsync(
+            Page.Locator(Selectors.MatchGrades).SelectOptionAsync(MatchGradesError),
+            cancellationToken);
+        await TaskCancellation.AwaitAsync(
+            Page.Locator(Selectors.StopOnError).SelectOptionAsync(StopOnError),
+            cancellationToken);
+        await UploadAsync(xmlFilePath, cancellationToken);
 
         var longTimeout = (float) session.Options.LongTimeout.TotalMilliseconds;
-        await session.ClickAndWaitForNavigationAsync(Page.Locator(Selectors.Submit));
-        await session.ExpectPageAsync(MoodleSelectors.PageIds.Import);
+        await session.ClickAndWaitForNavigationAsync(Page.Locator(Selectors.Submit), cancellationToken);
+        await session.ExpectPageAsync(MoodleSelectors.PageIds.Import, cancellationToken);
         var errors = Page.Locator(Selectors.Errors);
-        if (await errors.CountAsync() > 0)
+        if (await TaskCancellation.AwaitAsync(errors.CountAsync(), cancellationToken) > 0)
         {
-            var message = await errors.First.InnerTextAsync();
+            var message = await TaskCancellation.AwaitAsync(errors.First.InnerTextAsync(), cancellationToken);
             throw new MoodleAutomationException(MoodleProblem.ImportFailed, detail: message.Trim());
         }
         var formErrors = Page.Locator(Selectors.FormValidationErrors);
-        if (await formErrors.CountAsync() > 0)
+        if (await TaskCancellation.AwaitAsync(formErrors.CountAsync(), cancellationToken) > 0)
         {
-            var message = await formErrors.First.InnerTextAsync();
+            var message = await TaskCancellation.AwaitAsync(formErrors.First.InnerTextAsync(), cancellationToken);
             throw new MoodleAutomationException(MoodleProblem.ImportFailed, detail: message.Trim());
         }
         var success = Page.Locator(Selectors.SuccessContinue);
@@ -50,23 +68,33 @@ internal sealed class QuestionImportPage(MoodleBrowserSession session)
             State = WaitForSelectorState.Attached,
             Timeout = longTimeout,
         };
-        await success.WaitForAsync(waitOptions);
+        await TaskCancellation.AwaitAsync(success.WaitForAsync(waitOptions), cancellationToken);
     }
 
     /// <summary>Uploads through the file picker's "Upload a file" repository.</summary>
-    private async Task UploadAsync(string xmlFilePath)
+    private async Task UploadAsync(string xmlFilePath, CancellationToken cancellationToken)
     {
-        await Page.Locator(Selectors.ChooseFile).ClickAsync();
+        cancellationToken.ThrowIfCancellationRequested();
+        await TaskCancellation.AwaitAsync(
+            Page.Locator(Selectors.ChooseFile).ClickAsync(),
+            cancellationToken);
         var dialog = Page.Locator(Selectors.FilePickerDialog);
-        await dialog.WaitForAsync();
+        await TaskCancellation.AwaitAsync(dialog.WaitForAsync(), cancellationToken);
         var uploadForm = Page.Locator(Selectors.UploadForm);
-        if (!await uploadForm.IsVisibleAsync())
+        if (!await TaskCancellation.AwaitAsync(uploadForm.IsVisibleAsync(), cancellationToken))
         {
-            await Page.Locator(Selectors.UploadRepository).ClickAsync();
-            await uploadForm.WaitForAsync();
+            await TaskCancellation.AwaitAsync(
+                Page.Locator(Selectors.UploadRepository).ClickAsync(),
+                cancellationToken);
+            await TaskCancellation.AwaitAsync(uploadForm.WaitForAsync(), cancellationToken);
         }
-        await Page.Locator(Selectors.UploadInput).SetInputFilesAsync(xmlFilePath);
-        await Page.Locator(Selectors.UploadButton).ClickAsync();
+        cancellationToken.ThrowIfCancellationRequested();
+        await TaskCancellation.AwaitAsync(
+            Page.Locator(Selectors.UploadInput).SetInputFilesAsync(xmlFilePath),
+            cancellationToken);
+        await TaskCancellation.AwaitAsync(
+            Page.Locator(Selectors.UploadButton).ClickAsync(),
+            cancellationToken);
         var fileName = Path.GetFileName(xmlFilePath);
         var chosenFileFilter = new LocatorFilterOptions
         {
@@ -74,7 +102,7 @@ internal sealed class QuestionImportPage(MoodleBrowserSession session)
         };
         var chosenFile = Page.Locator(Selectors.ChosenFileName)
             .Filter(chosenFileFilter);
-        await chosenFile.WaitForAsync();
-        await session.WaitForIdleAsync();
+        await TaskCancellation.AwaitAsync(chosenFile.WaitForAsync(), cancellationToken);
+        await session.WaitForIdleAsync(cancellationToken);
     }
 }

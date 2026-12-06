@@ -741,6 +741,53 @@ public sealed class BrowserHelpersTests
         Assert.Equal(expected: expectedFallback, actual: actual);
     }
 
+    [Theory]
+    [InlineData(true, true, "1", "1")]
+    [InlineData(true, true, "0", "")]
+    [InlineData(true, false, "0", "")]
+    public void ResolveVisibilityToRestoreHandlesEnabledAndFrozenHiddenStates(
+        bool isPresent,
+        bool isEnabled,
+        string currentValue,
+        string expectedRestore)
+    {
+        var actual = QuizSettingsPage.ResolveVisibilityToRestore(
+            isPresent: isPresent,
+            isEnabled: isEnabled,
+            currentValue: currentValue);
+
+        Assert.Equal(expected: expectedRestore, actual: actual);
+    }
+
+    [Theory]
+    [InlineData(false, false, "")]
+    [InlineData(true, false, "1")]
+    public void ResolveVisibilityToRestoreFailsWhenQuizCannotBeHidden(
+        bool isPresent,
+        bool isEnabled,
+        string currentValue)
+    {
+        var error = Assert.Throws<MoodleAutomationException>(() => QuizSettingsPage.ResolveVisibilityToRestore(
+            isPresent: isPresent,
+            isEnabled: isEnabled,
+            currentValue: currentValue));
+
+        Assert.Equal(expected: MoodleProblem.QuizVisibilityUnavailable, actual: error.Problem);
+    }
+
+    [Fact]
+    public async Task TaskCancellationAwaitAsyncCancelsPendingOperationsPromptly()
+    {
+        var pending = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cts = new CancellationTokenSource();
+        var waitTask = TaskCancellation.AwaitAsync(pending.Task, cts.Token);
+
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAsync<TaskCanceledException>(() => waitTask);
+        pending.SetException(new InvalidOperationException("Late fault after cancellation"));
+    }
+
     private static void WriteZipTextEntry(ZipArchive archive, string entryName, string content)
     {
         var entry = archive.CreateEntry(entryName);

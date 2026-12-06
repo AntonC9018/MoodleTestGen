@@ -220,80 +220,101 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
     }
 
     /// <summary>Opens a page without checking which page Moodle showed.</summary>
-    public async Task NavigateAsync(string relativeUrl)
+    public async Task NavigateAsync(string relativeUrl, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var url = Resolve(relativeUrl);
-        await Page.GotoAsync(url.AbsoluteUri);
-        await WaitForSettledAsync();
+        await TaskCancellation.AwaitAsync(Page.GotoAsync(url.AbsoluteUri), cancellationToken);
+        await WaitForSettledAsync(cancellationToken);
     }
 
     /// <summary>Opens a page and checks that Moodle showed it.</summary>
-    public async Task GotoAsync(string relativeUrl, string expectedPageId)
+    public async Task GotoAsync(
+        string relativeUrl,
+        string expectedPageId,
+        CancellationToken cancellationToken = default)
     {
-        await NavigateAsync(relativeUrl);
-        await ExpectPageAsync(expectedPageId);
+        await NavigateAsync(relativeUrl, cancellationToken);
+        await ExpectPageAsync(expectedPageId, cancellationToken);
     }
 
     /// <summary>Clicks something that loads a new document, and waits until it has settled.</summary>
-    public async Task ClickAndWaitForNavigationAsync(ILocator target)
+    public async Task ClickAndWaitForNavigationAsync(
+        ILocator target,
+        CancellationToken cancellationToken = default)
     {
-        await Page.EvaluateAsync($"() => {{ window.{StaleDocumentMarker} = true; }}");
-        await target.ClickAsync();
+        cancellationToken.ThrowIfCancellationRequested();
+        await TaskCancellation.AwaitAsync(
+            Page.EvaluateAsync($"() => {{ window.{StaleDocumentMarker} = true; }}"),
+            cancellationToken);
+        await TaskCancellation.AwaitAsync(target.ClickAsync(), cancellationToken);
         var options = new PageWaitForFunctionOptions
         {
             Timeout = LongTimeoutMilliseconds,
             PollingInterval = 100,
         };
-        await Page.WaitForFunctionAsync($"() => !window.{StaleDocumentMarker}", arg: null, options);
-        await WaitForSettledAsync();
+        await TaskCancellation.AwaitAsync(
+            Page.WaitForFunctionAsync($"() => !window.{StaleDocumentMarker}", arg: null, options),
+            cancellationToken);
+        await WaitForSettledAsync(cancellationToken);
     }
 
     /// <summary>Submits a form and checks the page Moodle answers with.</summary>
-    public async Task SubmitAsync(ILocator submitButton, string expectedPageId)
+    public async Task SubmitAsync(
+        ILocator submitButton,
+        string expectedPageId,
+        CancellationToken cancellationToken = default)
     {
-        await ClickAndWaitForNavigationAsync(submitButton);
-        await ExpectPageAsync(expectedPageId);
+        await ClickAndWaitForNavigationAsync(submitButton, cancellationToken);
+        await ExpectPageAsync(expectedPageId, cancellationToken);
     }
 
     /// <summary>Waits until the document has loaded and Moodle's pending JavaScript queue is empty.</summary>
-    public async Task WaitForSettledAsync()
+    public async Task WaitForSettledAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var loadOptions = new PageWaitForLoadStateOptions
         {
             Timeout = LongTimeoutMilliseconds,
         };
-        await Page.WaitForLoadStateAsync(LoadState.Load, loadOptions);
-        await WaitForIdleAsync();
+        await TaskCancellation.AwaitAsync(Page.WaitForLoadStateAsync(LoadState.Load, loadOptions), cancellationToken);
+        await WaitForIdleAsync(cancellationToken);
     }
 
     /// <summary>Waits until Moodle's pending JavaScript queue (<c>M.util.pending_js</c>) is empty.</summary>
-    public async Task WaitForIdleAsync()
+    public async Task WaitForIdleAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var options = new PageWaitForFunctionOptions
         {
             Timeout = LongTimeoutMilliseconds,
             PollingInterval = 50,
         };
-        await Page.WaitForFunctionAsync(MoodleSelectors.Page.IsIdleScript, arg: null, options);
+        await TaskCancellation.AwaitAsync(
+            Page.WaitForFunctionAsync(MoodleSelectors.Page.IsIdleScript, arg: null, options),
+            cancellationToken);
     }
 
-    public async Task ExpectPageAsync(string expectedPageId)
+    public async Task ExpectPageAsync(string expectedPageId, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (expectedPageId != MoodleSelectors.PageIds.Login && IsSessionExpiredUrl(Page.Url))
         {
             throw new MoodleAutomationException(MoodleProblem.SessionExpired, detail: "");
         }
         var fatalError = Page.Locator(MoodleSelectors.Page.FatalError);
-        if (await fatalError.CountAsync() > 0)
+        if (await TaskCancellation.AwaitAsync(fatalError.CountAsync(), cancellationToken) > 0)
         {
-            var message = await fatalError.First.InnerTextAsync();
+            var message = await TaskCancellation.AwaitAsync(fatalError.First.InnerTextAsync(), cancellationToken);
             throw new MoodleAutomationException(MoodleProblem.MoodleError, detail: message.Trim());
         }
         var bodySelector = MoodleSelectors.Page.Body(expectedPageId);
         var expectedBody = Page.Locator(bodySelector);
-        if (await expectedBody.CountAsync() == 0)
+        if (await TaskCancellation.AwaitAsync(expectedBody.CountAsync(), cancellationToken) == 0)
         {
-            var actualPageId = await Page.Locator("body").GetAttributeAsync("id");
+            var actualPageId = await TaskCancellation.AwaitAsync(
+                Page.Locator("body").GetAttributeAsync("id"),
+                cancellationToken);
             throw new MoodleAutomationException(MoodleProblem.UnexpectedPage, detail: actualPageId ?? "");
         }
     }
@@ -496,5 +517,61 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
                 playwright.Dispose();
             }
         }
+    }
+}
+
+internal static class TaskCancellation
+{
+    public static Task AwaitAsync(Task task, CancellationToken cancellationToken)
+    {
+        if (!cancellationToken.CanBeCanceled)
+        {
+            return task;
+        }
+        return AwaitWithObservationAsync(task, cancellationToken);
+    }
+
+    public static Task<T> AwaitAsync<T>(Task<T> task, CancellationToken cancellationToken)
+    {
+        if (!cancellationToken.CanBeCanceled)
+        {
+            return task;
+        }
+        return AwaitWithObservationAsync(task, cancellationToken);
+    }
+
+    private static async Task AwaitWithObservationAsync(Task task, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await task.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            ObserveFault(task);
+            throw;
+        }
+    }
+
+    private static async Task<T> AwaitWithObservationAsync<T>(Task<T> task, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await task.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            ObserveFault(task);
+            throw;
+        }
+    }
+
+    private static void ObserveFault(Task task)
+    {
+        _ = task.ContinueWith(
+            static faulted => _ = faulted.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 }

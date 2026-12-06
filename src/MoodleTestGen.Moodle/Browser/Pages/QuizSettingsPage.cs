@@ -9,7 +9,7 @@ namespace MoodleTestGen.Moodle.Browser.Pages;
 /// <summary>
 /// Result of creating a quiz activity. When the form started visible, the quiz is created hidden
 /// (<c>"0"</c>) and <see cref="VisibilityToRestore"/> records the value to restore once apply and
-/// verification succeed; empty when visibility was already hidden or could not be changed.
+/// verification succeed; empty when visibility was already hidden.
 /// </summary>
 internal readonly record struct CreatedQuiz(MoodleCourseModuleId Id, string VisibilityToRestore)
 {
@@ -128,24 +128,47 @@ internal sealed class QuizSettingsPage(MoodleBrowserSession session)
         }
     }
 
+    internal static string ResolveVisibilityToRestore(bool isPresent, bool isEnabled, string currentValue)
+    {
+        if (!isPresent)
+        {
+            throw new MoodleAutomationException(
+                MoodleProblem.QuizVisibilityUnavailable,
+                detail: "The quiz visibility field (#id_visible) is not present on the form.");
+        }
+        if (currentValue == HiddenVisibility)
+        {
+            return "";
+        }
+        if (!isEnabled)
+        {
+            var detail = string.Create(
+                CultureInfo.InvariantCulture,
+                $"The quiz visibility field (#id_visible) is disabled with value '{currentValue}', so the quiz cannot be created hidden.");
+            throw new MoodleAutomationException(MoodleProblem.QuizVisibilityUnavailable, detail: detail);
+        }
+        return currentValue;
+    }
+
     private async Task<string> HideUntilPublishedAsync()
     {
         var visible = Page.Locator(Selectors.Visible);
-        if (await visible.CountAsync() == 0)
+        var isPresent = await visible.CountAsync() > 0;
+        if (!isPresent)
         {
-            return "";
+            return ResolveVisibilityToRestore(isPresent: false, isEnabled: false, currentValue: "");
         }
-        if (!await visible.IsEnabledAsync())
+        var isEnabled = await visible.IsEnabledAsync();
+        var currentValue = await visible.InputValueAsync();
+        var visibilityToRestore = ResolveVisibilityToRestore(
+            isPresent: true,
+            isEnabled: isEnabled,
+            currentValue: currentValue);
+        if (visibilityToRestore.Length > 0)
         {
-            return "";
+            await visible.SelectOptionAsync(HiddenVisibility);
         }
-        var initialVisibility = await visible.InputValueAsync();
-        if (initialVisibility == HiddenVisibility)
-        {
-            return "";
-        }
-        await visible.SelectOptionAsync(HiddenVisibility);
-        return initialVisibility;
+        return visibilityToRestore;
     }
 
     private async Task SetDateAsync(string field, MoodleWallClockTime time)
