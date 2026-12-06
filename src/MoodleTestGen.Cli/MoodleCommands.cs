@@ -1,7 +1,6 @@
 using System.Globalization;
 using Anton.Utilities;
 using CommandDotNet;
-using Microsoft.Extensions.Configuration;
 using MoodleTestGen.Moodle;
 
 namespace MoodleTestGen.Cli;
@@ -101,6 +100,11 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
             console.Error.WriteLine(exception.Message);
             return FailureExitCode;
         }
+        catch (FreshNameUnavailableException exception)
+        {
+            console.Error.WriteLine(exception.Message);
+            return FailureExitCode;
+        }
         catch (OperationCanceledException)
         {
             console.Error.WriteLine("Operation canceled.");
@@ -150,11 +154,7 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
             errors.Add($"Unknown quiz '{arguments.Quiz}'. Run 'list' to see the registered quizzes.");
             return requests;
         }
-        var courseId = arguments.Course ?? state.Configuration.GetValue<int?>("Moodle:CourseId");
-        if (courseId is null or <= 1)
-        {
-            errors.Add("Set the Moodle course id with --course or Moodle:CourseId.");
-        }
+        var courseId = ResolveCourseId(arguments, errors);
         var section = arguments.Section ?? 0;
         if (section < 0)
         {
@@ -166,9 +166,16 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         policy = WithResolution(policy, ConflictKind.ExistingQuiz, arguments.OnExistingQuiz, errors);
         var settings = QuizSettings(arguments, errors);
         var languages = Languages(arguments, quiz, errors);
-        if (arguments.Title is not null && languages.Count > 1)
+        if (arguments.Title is not null)
         {
-            errors.Add("--title needs --language for a multilingual quiz.");
+            if (string.IsNullOrWhiteSpace(arguments.Title))
+            {
+                errors.Add("--title must not be empty or whitespace.");
+            }
+            else if (languages.Count > 1)
+            {
+                errors.Add("--title needs --language for a multilingual quiz.");
+            }
         }
         if (errors.Count > 0)
         {
@@ -225,9 +232,39 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         return false;
     }
 
+    private int? ResolveCourseId(MoodleApplyArguments arguments, List<string> errors)
+    {
+        if (arguments.Course is not null)
+        {
+            if (arguments.Course <= 1)
+            {
+                errors.Add("--course must be an integer greater than 1.");
+                return null;
+            }
+            return arguments.Course;
+        }
+        var configured = state.Configuration["Moodle:CourseId"];
+        if (string.IsNullOrWhiteSpace(configured))
+        {
+            errors.Add("Set the Moodle course id with --course or Moodle:CourseId.");
+            return null;
+        }
+        var parsed = int.TryParse(
+            s: configured,
+            style: NumberStyles.Integer,
+            provider: CultureInfo.InvariantCulture,
+            result: out var courseId);
+        if (!parsed || courseId <= 1)
+        {
+            errors.Add("Moodle:CourseId must be an integer greater than 1.");
+            return null;
+        }
+        return courseId;
+    }
+
     private MoodleQuizSettings QuizSettings(MoodleApplyArguments arguments, List<string> errors)
     {
-        var settings = state.MoodleQuizSettings.GetValueOrDefault(arguments.Quiz) ?? new MoodleQuizSettings();
+        var settings = state.MoodleQuizSettings[arguments.Quiz];
         if (arguments.Duration is null)
         {
             return settings;
@@ -261,37 +298,86 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
 
     private MoodleConnectionOptions CreateConnectionOptions(MoodleApplyArguments arguments, List<string> errors)
     {
-        var settings = state.Configuration.BindRuntimeSettings().Moodle;
-        if (!Uri.TryCreate(settings.BaseUrl, UriKind.Absolute, out var baseUrl))
+        var configuration = state.Configuration;
+        var configuredBaseUrl = configuration["Moodle:BaseUrl"];
+        if (!Uri.TryCreate(configuredBaseUrl, UriKind.Absolute, out var baseUrl)
+            || !MoodleConnectionOptions.IsValidBaseUrl(baseUrl))
         {
-            errors.Add("Set Moodle:BaseUrl (or --moodle-base-url) to the Moodle site root.");
+            errors.Add("Set Moodle:BaseUrl (or --moodle-base-url) to an http(s) Moodle site root without query or fragment.");
             baseUrl = new Uri("https://moodle.example.invalid/");
         }
-        var storageStatePath = string.IsNullOrWhiteSpace(settings.StorageStatePath)
+        var configuredStorageStatePath = configuration["Moodle:StorageStatePath"];
+        var storageStatePath = string.IsNullOrWhiteSpace(configuredStorageStatePath)
             ? DefaultStorageStatePath(baseUrl)
-            : settings.StorageStatePath;
+            : configuredStorageStatePath;
         var diagnostics = arguments.Diagnostics
-            ?? NonEmpty(settings.DiagnosticsDirectory)
+            ?? NonEmpty(configuration["Moodle:DiagnosticsDirectory"])
             ?? MoodleConnectionOptions.DefaultDiagnosticsDirectory;
         return new MoodleConnectionOptions
         {
             BaseUrl = baseUrl,
             StorageStatePath = storageStatePath,
-            Username = settings.Username ?? "",
-            Password = settings.Password ?? "",
+            Username = configuration["Moodle:Username"] ?? "",
+            Password = configuration["Moodle:Password"] ?? "",
             Headed = arguments.Headed,
             DiagnosticsDirectory = diagnostics,
-            BrowserExecutablePath = settings.BrowserExecutablePath ?? "",
+            BrowserExecutablePath = configuration["Moodle:BrowserExecutablePath"] ?? "",
         };
     }
 
-    /// <summary>One session file per Moodle host, in the user's local application data.</summary>
+    /// <summary>One session file per Moodle host (and non-default port), in the user's local application data.</summary>
     public static string DefaultStorageStatePath(Uri baseUrl)
     {
-        var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var fileName = $"moodle-session-{baseUrl.Host}.json";
+        var root = ResolveUserDataRoot();
+        var hostKey = baseUrl.IsDefaultPort
+            ? baseUrl.Host
+            : string.Create(CultureInfo.InvariantCulture, $"{baseUrl.Host}-{baseUrl.Port}");
+        var sanitizedHost = SanitizeFileNameSegment(hostKey);
+        var fileName = $"moodle-session-{sanitizedHost}.json";
         var directory = Path.Combine(path1: root, path2: "MoodleTestGen");
         return Path.Combine(path1: directory, path2: fileName);
+    }
+
+    private static string ResolveUserDataRoot()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            return localAppData;
+        }
+        var xdgDataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        if (!string.IsNullOrWhiteSpace(xdgDataHome))
+        {
+            return xdgDataHome;
+        }
+        var xdgConfigHome = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        if (!string.IsNullOrWhiteSpace(xdgConfigHome))
+        {
+            return xdgConfigHome;
+        }
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(home))
+        {
+            home = Environment.GetEnvironmentVariable("HOME") ?? "";
+        }
+        if (!string.IsNullOrWhiteSpace(home))
+        {
+            var localDirectory = Path.Combine(path1: home, path2: ".local");
+            return Path.Combine(path1: localDirectory, path2: "share");
+        }
+        return Path.GetTempPath();
+    }
+
+    private static string SanitizeFileNameSegment(string value)
+    {
+        var characters = new char[value.Length];
+        for (var i = 0; i < value.Length; i++)
+        {
+            var character = value[i];
+            var isSafe = char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_';
+            characters[i] = isSafe ? character : '_';
+        }
+        return new string(characters);
     }
 
     private static string? NonEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;

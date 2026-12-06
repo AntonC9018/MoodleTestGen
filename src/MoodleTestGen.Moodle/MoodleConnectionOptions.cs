@@ -14,10 +14,35 @@ public sealed class MoodleConnectionOptions
         get;
         init
         {
-            Debug.Assert(value.IsAbsoluteUri, "The Moodle base URL must be absolute.");
+            Debug.Assert(
+                IsValidBaseUrl(value),
+                "The Moodle base URL must be an absolute http(s) URL without query or fragment.");
             var root = value.AbsoluteUri.EndsWith('/') ? value : new Uri($"{value.AbsoluteUri}/");
             field = root;
         }
+    }
+
+    public static bool IsValidBaseUrl(Uri? value)
+    {
+        if (value is null || !value.IsAbsoluteUri)
+        {
+            return false;
+        }
+        var isHttp = string.Equals(value.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+        var isHttps = string.Equals(value.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+        if (!isHttp && !isHttps)
+        {
+            return false;
+        }
+        if (value.Query.Length > 0)
+        {
+            return false;
+        }
+        if (value.Fragment.Length > 0)
+        {
+            return false;
+        }
+        return true;
     }
 
     /// <summary>
@@ -48,13 +73,37 @@ public sealed class MoodleConnectionOptions
     public string BrowserExecutablePath { get; init; } = "";
 
     /// <summary>The timeout for ordinary page interactions.</summary>
-    public TimeSpan UiTimeout { get; init; } = TimeSpan.FromSeconds(15);
+    public TimeSpan UiTimeout
+    {
+        get;
+        init
+        {
+            Debug.Assert(value > TimeSpan.Zero, "UI timeout must be positive.");
+            field = value;
+        }
+    } = TimeSpan.FromSeconds(15);
 
     /// <summary>The timeout for slow server work: imports and form submissions.</summary>
-    public TimeSpan LongTimeout { get; init; } = TimeSpan.FromSeconds(60);
+    public TimeSpan LongTimeout
+    {
+        get;
+        init
+        {
+            Debug.Assert(value > TimeSpan.Zero, "Long timeout must be positive.");
+            field = value;
+        }
+    } = TimeSpan.FromSeconds(60);
 
     /// <summary>How long to wait for the user to finish an interactive (headed) sign-in.</summary>
-    public TimeSpan InteractiveLoginTimeout { get; init; } = TimeSpan.FromMinutes(5);
+    public TimeSpan InteractiveLoginTimeout
+    {
+        get;
+        init
+        {
+            Debug.Assert(value > TimeSpan.Zero, "Interactive login timeout must be positive.");
+            field = value;
+        }
+    } = TimeSpan.FromMinutes(5);
 
     public const string DefaultDiagnosticsDirectory = ".moodle-artifacts";
 }
