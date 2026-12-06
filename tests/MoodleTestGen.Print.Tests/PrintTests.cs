@@ -64,6 +64,85 @@ public sealed class PrintTests
     }
 
     [Fact]
+    public void PipelineBuilderResolvesDefaultsLazilyAndSupportsCustomModelAndOptions()
+    {
+        var defaultPipeline = new PrintExamPipelineBuilder().Build();
+        var typedDefault = Assert.IsType<PrintExamPipeline<DefaultPrintExamModel>>(defaultPipeline);
+        Assert.Equal(expected: PrintTemplates.GetSampleTemplatePath(), actual: typedDefault.Options.TemplatePath);
+        Assert.Equal(expected: TimeSpan.FromHours(1), actual: typedDefault.Options.Duration);
+        Assert.Equal(expected: Language.En, actual: typedDefault.Options.Language);
+        Assert.False(typedDefault.Options.GradingScale.HasValue);
+        Assert.IsType<SingleVariant>(typedDefault.Options.VariantSplitter);
+        Assert.Equal(expected: TimeSpan.Zero, actual: typedDefault.Options.ProcessTimeout);
+
+        var scale = new GradingScale([
+            new ScoreRelation(Grade: 10, Points: new PointsRange(From: 0, ToInclusive: 10)),
+        ]);
+        var splitter = new RoundRobinByGrade(variantCount: 2);
+        var builder = new PrintExamPipelineBuilder
+        {
+            TemplatePath = "/custom/template.docx",
+            Duration = TimeSpan.FromMinutes(90),
+            Language = Language.Ro,
+            GradingScale = scale,
+            VariantSplitter = splitter,
+            ProcessTimeout = TimeSpan.FromMinutes(5),
+        };
+        builder.UseModel(context => new CustomPrintModel(
+            QuizName: context.Quiz.Name,
+            Duration: context.Duration.ToString(),
+            Questions: []));
+
+        var customPipeline = builder.Build();
+        var typedCustom = Assert.IsType<PrintExamPipeline<CustomPrintModel>>(customPipeline);
+        Assert.Equal(expected: "/custom/template.docx", actual: typedCustom.Options.TemplatePath);
+        Assert.Equal(expected: TimeSpan.FromMinutes(90), actual: typedCustom.Options.Duration);
+        Assert.Equal(expected: Language.Ro, actual: typedCustom.Options.Language);
+        Assert.True(typedCustom.Options.GradingScale.HasValue);
+        Assert.Same(expected: splitter, actual: typedCustom.Options.VariantSplitter);
+        Assert.Equal(expected: TimeSpan.FromMinutes(5), actual: typedCustom.Options.ProcessTimeout);
+    }
+
+    [Fact]
+    public async Task PipelineBuilderCustomModelRendersDocxThroughInterface()
+    {
+        var outputDirectory = CreateTemporaryDirectory();
+        try
+        {
+            PrintExamContext? captured = null;
+            var builder = new PrintExamPipelineBuilder
+            {
+                Duration = TimeSpan.FromMinutes(45),
+                Language = Language.En,
+            };
+            builder.UseModel(context =>
+            {
+                captured = context;
+                return DefaultPrintExamModelMapper.Map(context);
+            });
+            IPrintExamPipeline pipeline = builder.Build();
+            var quiz = CreateQuiz();
+            var files = await pipeline.PrintAsync(quiz: quiz, outputDirectory: outputDirectory);
+
+            Assert.Single(files);
+            var generatedPath = files[0].InputPath;
+            Assert.True(File.Exists(generatedPath));
+            Assert.NotNull(captured);
+            Assert.Equal(expected: TimeSpan.FromMinutes(45), actual: captured.Duration);
+            Assert.Equal(expected: Language.En, actual: captured.Language);
+        }
+        finally
+        {
+            Directory.Delete(path: outputDirectory, recursive: true);
+        }
+    }
+
+    private sealed record CustomPrintModel(
+        string QuizName,
+        string Duration,
+        IReadOnlyList<DefaultPrintQuestionModel> Questions);
+
+    [Fact]
     public void CachePathUsesXdgCacheHomeOnLinux()
     {
         if (!OperatingSystem.IsLinux())
