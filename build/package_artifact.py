@@ -526,9 +526,25 @@ try
         return await app.RunAsync();
     }
 
-    if (await RunCliAsync("list") != 0)
+    var listWriter = new StringWriter();
+    var originalOut = Console.Out;
+    int listExitCode;
+    try
     {
-        throw new InvalidOperationException("CLI 'list' command failed.");
+        Console.SetOut(listWriter);
+        listExitCode = await RunCliAsync("list");
+    }
+    finally
+    {
+        Console.SetOut(originalOut);
+    }
+    var listOutput = listWriter.ToString();
+    if (listExitCode != 0
+        || !listOutput.Contains("smoke:", StringComparison.Ordinal)
+        || !listOutput.Contains("languages en", StringComparison.Ordinal)
+        || !listOutput.Contains("questions 2", StringComparison.Ordinal))
+    {
+        throw new InvalidOperationException($"CLI 'list' command output verification failed (exit {listExitCode}):\\n{listOutput}");
     }
 
     var cliXmlDir = Path.Combine(workDir, "cli-xml");

@@ -358,7 +358,9 @@ class ReleaseGuardTests(unittest.TestCase):
 
             def fake_git(*arguments):
                 if arguments[0] == "rev-parse":
-                    return self.commit
+                    if arguments == ("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"):
+                        return self.commit
+                    return "f" * 40
                 if arguments[0] == "show":
                     spec = arguments[1]
                     if spec == f"{self.commit}:{PROPS_PATH}":

@@ -21,12 +21,12 @@ jobs:
       id-token: write
     steps:
       - name: Check out trusted release guards from main
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           global-json-file: global.json
       - name: Verify release and retrieve the exact tested packages
@@ -34,14 +34,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 build/prepare_release.py artifacts/publish
       - name: NuGet login with a temporary publishing key
-        uses: NuGet/login@v1
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
         id: nuget-login
         with:
           user: ${{ vars.NUGET_USER }}
       - name: Publish verified packages to NuGet.org
         env:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
-        run: >-
-          dotnet nuget push "artifacts/publish/*.nupkg"
-          --source https://api.nuget.org/v3/index.json
-          --api-key "$NUGET_API_KEY" --skip-duplicate
+        run: |
+          shopt -s nullglob
+          packages=(artifacts/publish/*.nupkg)
+          if [ "${#packages[@]}" -eq 0 ]; then
+            echo "No verified packages found to publish." >&2
+            exit 1
+          fi
+          for package in "${packages[@]}"; do
+            dotnet nuget push "$package" \
+              --source https://api.nuget.org/v3/index.json \
+              --api-key "$NUGET_API_KEY" --skip-duplicate
+          done
