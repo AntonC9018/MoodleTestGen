@@ -126,9 +126,8 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
             console.Out.WriteLine(ApplyPlanReport.Render(plan));
             plans.Add(plan);
         }
-        if (plans.Any(plan => !plan.IsReady))
+        if (!CheckPlansReady(plans, console))
         {
-            console.Error.WriteLine("Nothing was changed: resolve the blockers above, e.g. with the --on-* options.");
             return BlockedExitCode;
         }
         if (dryRun)
@@ -144,6 +143,26 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
             console.Out.WriteLine($"{summary}: {result.QuizUrl}");
         }
         return SuccessExitCode;
+    }
+
+    internal static bool CheckPlansReady(IReadOnlyList<ApplyPlan> plans, IConsole console)
+    {
+        var collisions = ApplyPlanner.FindCrossLanguageCollisions(plans);
+        foreach (var collision in collisions)
+        {
+            console.Error.WriteLine(collision);
+        }
+        if (plans.Any(plan => !plan.IsReady))
+        {
+            console.Error.WriteLine("Nothing was changed: resolve the blockers above, e.g. with the --on-* options.");
+            return false;
+        }
+        if (collisions.Count > 0)
+        {
+            console.Error.WriteLine("Nothing was changed: resolve the cross-language collisions above before applying.");
+            return false;
+        }
+        return true;
     }
 
     private List<MoodleApplyRequest> CreateRequests(MoodleApplyArguments arguments, List<string> errors)

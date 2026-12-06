@@ -446,4 +446,97 @@ public sealed class ApplyPlannerTests
         Assert.Contains(expectedSubstring: "[ExistingQuiz] -> abort", actualString: report);
         Assert.Contains(expectedSubstring: "reuse  a_s1q1", actualString: report);
     }
+
+    [Fact]
+    public void CrossLanguagePlansWithIndependentCategoriesAndTitlesHaveNoCollisions()
+    {
+        var quiz = Fixtures.CreateQuiz(setCount: 2, questionsPerSet: 2, subcategories: true, languages: [Language.En, Language.Ro]);
+        var snapshot = new Fixtures().Snapshot();
+        var plans = quiz.Languages
+            .Select(language => ApplyPlanner.Plan(
+                Fixtures.Request(quiz) with
+                {
+                    Language = language,
+                    QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, language),
+                },
+                snapshot))
+            .ToArray();
+
+        var collisions = ApplyPlanner.FindCrossLanguageCollisions(plans);
+
+        Assert.Empty(collisions);
+    }
+
+    [Fact]
+    public void CrossLanguagePlansWithCollidingCustomCategoryPathSelectorAreDetected()
+    {
+        var builder = new QuizBuilder();
+        builder.Languages(Language.En, Language.Ro);
+        builder.XmlOptions(options =>
+        {
+            options.BaseCategory = new BaseCategoryPath("Quiz");
+            options.CategoryPathSelector = (_, set) => new FullCategoryPath($"Shared/{set.Name}");
+        });
+        builder.QuestionSet("Set1", questions =>
+        {
+            questions.Essay(question =>
+            {
+                question.Name("explain");
+                question.Question(text => text.Text("Explain."));
+            });
+        });
+        var quiz = builder.Build("Exam");
+        var snapshot = new Fixtures().Snapshot();
+        var plans = quiz.Languages
+            .Select(language => ApplyPlanner.Plan(
+                Fixtures.Request(quiz) with
+                {
+                    Language = language,
+                    QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, language),
+                },
+                snapshot))
+            .ToArray();
+
+        var collisions = ApplyPlanner.FindCrossLanguageCollisions(plans);
+
+        var categoryCollision = Assert.Single(
+            collisions,
+            message => message.Contains("import questions into category", StringComparison.Ordinal));
+        Assert.Contains(expectedSubstring: "en", actualString: categoryCollision);
+        Assert.Contains(expectedSubstring: "ro", actualString: categoryCollision);
+        Assert.Contains(expectedSubstring: "Shared/Set1", actualString: categoryCollision);
+        Assert.Contains(expectedSubstring: "CategoryPathSelector", actualString: categoryCollision);
+        var idCollision = Assert.Single(
+            collisions,
+            message => message.Contains("idnumber", StringComparison.Ordinal));
+        Assert.Contains(expectedSubstring: "Shared/Set1", actualString: idCollision);
+    }
+
+    [Fact]
+    public void CrossLanguagePlansWithCollidingQuizTitlesAreDetected()
+    {
+        var quiz = Fixtures.CreateQuiz(languages: [Language.En, Language.Ro]);
+        var snapshot = new Fixtures().Snapshot();
+        var englishPlan = ApplyPlanner.Plan(
+            Fixtures.Request(quiz) with
+            {
+                Language = Language.En,
+                QuizTitle = "Final Exam",
+            },
+            snapshot);
+        var romanianPlan = ApplyPlanner.Plan(
+            Fixtures.Request(quiz) with
+            {
+                Language = Language.Ro,
+                QuizTitle = "  final exam  ",
+            },
+            snapshot);
+
+        var collisions = ApplyPlanner.FindCrossLanguageCollisions([englishPlan, romanianPlan]);
+
+        var collision = Assert.Single(collisions);
+        Assert.Contains(expectedSubstring: "en", actualString: collision);
+        Assert.Contains(expectedSubstring: "ro", actualString: collision);
+        Assert.Contains(expectedSubstring: "--title", actualString: collision);
+    }
 }

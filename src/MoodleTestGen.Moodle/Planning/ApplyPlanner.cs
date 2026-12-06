@@ -87,6 +87,100 @@ public static class ApplyPlanner
         };
     }
 
+    /// <summary>
+    /// Checks multiple language plans together before mutating Moodle. Returns human-readable error
+    /// messages for cross-language collisions (overlapping effective import categories, quiz titles,
+    /// or planned question idnumbers in the same effective category).
+    /// </summary>
+    public static IReadOnlyList<string> FindCrossLanguageCollisions(IReadOnlyList<ApplyPlan> plans)
+    {
+        if (plans.Count <= 1)
+        {
+            return [];
+        }
+        var collisions = new List<string>();
+        var importCategoryOwners = new Dictionary<string, Language>(CategoryPaths.Comparer);
+        var quizTitleOwners = new Dictionary<string, Language>(StringComparer.OrdinalIgnoreCase);
+        var categoryIdOwners = new Dictionary<string, Dictionary<string, Language>>(CategoryPaths.Comparer);
+
+        foreach (var plan in plans)
+        {
+            var language = plan.Request.Language;
+            var importCategories = plan.Questions
+                .Where(question => question.IsImported)
+                .Select(question => question.Category.Value)
+                .Distinct(CategoryPaths.Comparer);
+            foreach (var category in importCategories)
+            {
+                if (importCategoryOwners.TryGetValue(category, out var firstLanguage))
+                {
+                    const string hint =
+                        "Ensure CategoryPathSelector incorporates the base category, or apply one language at a time with --language.";
+                    var message = $"Languages '{firstLanguage}' and '{language}' both import questions into category '{category}'. {hint}";
+                    collisions.Add(message);
+                }
+                else
+                {
+                    importCategoryOwners[category] = language;
+                }
+            }
+
+            var normalizedTitle = plan.QuizTitle.Trim();
+            if (quizTitleOwners.TryGetValue(normalizedTitle, out var firstTitleLanguage))
+            {
+                const string hint =
+                    "Use distinct quiz titles (e.g. default multilingual titles or --language with --title).";
+                var message = $"Languages '{firstTitleLanguage}' and '{language}' both target Moodle Quiz title '{plan.QuizTitle}'. {hint}";
+                collisions.Add(message);
+            }
+            else
+            {
+                quizTitleOwners[normalizedTitle] = language;
+            }
+
+            var duplicateIdsByTarget = new Dictionary<(Language FirstLanguage, string Category), List<string>>();
+            var seenInPlan = new HashSet<(string Category, string IdNumber)>();
+            foreach (var planned in plan.Questions)
+            {
+                Debug.Assert(planned.Question.IdNumber.HasValue, "Built quiz questions always have an idnumber.");
+                var category = planned.Category.Value;
+                var idNumber = planned.Question.IdNumber.Value.Value;
+                if (!seenInPlan.Add((category.ToLowerInvariant(), idNumber)))
+                {
+                    continue;
+                }
+                if (!categoryIdOwners.TryGetValue(category, out var idOwners))
+                {
+                    idOwners = new Dictionary<string, Language>(StringComparer.Ordinal);
+                    categoryIdOwners[category] = idOwners;
+                }
+                if (idOwners.TryGetValue(idNumber, out var firstIdLanguage))
+                {
+                    var key = (firstIdLanguage, category);
+                    if (!duplicateIdsByTarget.TryGetValue(key, out var ids))
+                    {
+                        ids = [];
+                        duplicateIdsByTarget[key] = ids;
+                    }
+                    ids.Add(idNumber);
+                }
+                else
+                {
+                    idOwners[idNumber] = language;
+                }
+            }
+            foreach (var ((firstIdLanguage, category), ids) in duplicateIdsByTarget)
+            {
+                var idList = string.Join(separator: ", ", values: ids);
+                const string hint =
+                    "Ensure CategoryPathSelector separates languages, or apply one language at a time with --language.";
+                var message = $"Languages '{firstIdLanguage}' and '{language}' both plan question idnumber(s) ({idList}) in category '{category}'. {hint}";
+                collisions.Add(message);
+            }
+        }
+        return collisions;
+    }
+
     private static BaseCategoryPath LanguageBaseCategory(MoodleApplyRequest request)
     {
         var configured = request.Quiz.XmlOptions.BaseCategory;

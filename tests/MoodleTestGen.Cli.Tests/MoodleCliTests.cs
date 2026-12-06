@@ -1,6 +1,7 @@
 using CommandDotNet.TestTools;
 using MoodleTestGen;
 using MoodleTestGen.Cli;
+using MoodleTestGen.Moodle;
 
 namespace MoodleTestGen.Cli.Tests;
 
@@ -117,6 +118,100 @@ public sealed class MoodleCliTests
         Assert.EndsWith(expectedEndString: "-8405.json", actualString: ipv6FileName);
     }
 
+    [Fact]
+    public void CheckPlansReadyRejectsCrossLanguageCollisionsBeforeApply()
+    {
+        var builder = new QuizBuilder();
+        builder.Languages(Language.En, Language.Ro);
+        builder.XmlOptions(options =>
+        {
+            options.BaseCategory = new BaseCategoryPath("Quiz");
+            options.CategoryPathSelector = (_, set) => new FullCategoryPath($"Shared/{set.Name}");
+        });
+        builder.QuestionSet("Set1", questions =>
+        {
+            questions.Essay(question =>
+            {
+                question.Name("explain");
+                question.Question(text => text.Text("Explain."));
+            });
+        });
+        var quiz = builder.Build("Exam");
+        var courseId = new MoodleCourseId(5);
+        var contextId = new MoodleContextId(50);
+        var course = new MoodleCourse(Id: courseId, Context: contextId);
+        var snapshot = new PreflightSnapshot(
+            Course: course,
+            Categories: [],
+            Questions: [],
+            Quizzes: []);
+        var plans = quiz.Languages
+            .Select(language =>
+            {
+                var request = new MoodleApplyRequest
+                {
+                    Quiz = quiz,
+                    Language = language,
+                    CourseId = course.Id,
+                    QuizTitle = "Same Title",
+                };
+                return ApplyPlanner.Plan(request, snapshot);
+            })
+            .ToArray();
+        var console = new TestConsole();
+
+        var ready = MoodleCommands.CheckPlansReady(plans, console);
+
+        Assert.False(ready);
+        var error = console.Error.ToString();
+        Assert.Contains(expectedSubstring: "Shared/Set1", actualString: error);
+        Assert.Contains(expectedSubstring: "Same Title", actualString: error);
+        Assert.Contains(expectedSubstring: "Nothing was changed", actualString: error);
+    }
+
+    [Fact]
+    public void CheckPlansReadyAllowsIndependentMultilingualPlans()
+    {
+        var builder = new QuizBuilder();
+        builder.Languages(Language.En, Language.Ro);
+        builder.QuestionSet("Set1", questions =>
+        {
+            questions.Essay(question =>
+            {
+                question.Name("explain");
+                question.Question(text => text.Text("Explain."));
+            });
+        });
+        var quiz = builder.Build("Exam");
+        var courseId = new MoodleCourseId(5);
+        var contextId = new MoodleContextId(50);
+        var course = new MoodleCourse(Id: courseId, Context: contextId);
+        var snapshot = new PreflightSnapshot(
+            Course: course,
+            Categories: [],
+            Questions: [],
+            Quizzes: []);
+        var plans = quiz.Languages
+            .Select(language =>
+            {
+                var request = new MoodleApplyRequest
+                {
+                    Quiz = quiz,
+                    Language = language,
+                    CourseId = course.Id,
+                    QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, language),
+                };
+                return ApplyPlanner.Plan(request, snapshot);
+            })
+            .ToArray();
+        var console = new TestConsole();
+
+        var ready = MoodleCommands.CheckPlansReady(plans, console);
+
+        Assert.True(ready);
+        Assert.Equal(expected: "", actual: console.Error.ToString());
+    }
+
     private static AppRunnerResult Run(params string[] arguments)
     {
         var configuration = new Dictionary<string, string?>
@@ -128,6 +223,21 @@ public sealed class MoodleCliTests
 
     private static AppRunnerResult Run(Dictionary<string, string?> configuration, params string[] arguments)
     {
+        var isolatedConfiguration = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Moodle:BaseUrl"] = null,
+            ["Moodle:CourseId"] = null,
+            ["Moodle:Username"] = null,
+            ["Moodle:Password"] = null,
+            ["Moodle:StorageStatePath"] = null,
+            ["Moodle:DiagnosticsDirectory"] = null,
+            ["Moodle:DiagnosticsDir"] = null,
+            ["Moodle:BrowserExecutablePath"] = null,
+        };
+        foreach (var (key, value) in configuration)
+        {
+            isolatedConfiguration[key] = value;
+        }
         var root = Directory.CreateTempSubdirectory("moodletestgen-cli-").FullName;
         try
         {
@@ -135,7 +245,7 @@ public sealed class MoodleCliTests
                 args: [],
                 driverAssembly: typeof(MoodleCliTests).Assembly,
                 contentRoot: root,
-                environment: configuration);
+                environment: isolatedConfiguration);
             app.AddQuiz("exam", quiz =>
             {
                 quiz.Languages(Language.En);
