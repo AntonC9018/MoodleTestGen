@@ -39,20 +39,22 @@ if ! compose exec -T webserver php admin/cli/cfg.php --name=version >/dev/null 2
         --adminemail="admin@example.com" >&2
 fi
 
-COURSE_ID="$(compose exec -T webserver php moodletestgen-create-course.php | tail -n 1)"
+COURSE_ID="$(compose exec -T webserver php moodletestgen-create-course.php | tail -n 1 | tr -d '\r')"
+if [[ ! "$COURSE_ID" =~ ^[0-9]+$ ]]; then
+    echo "Failed to create or determine Moodle course id (got: '$COURSE_ID')." >&2
+    exit 1
+fi
 
 for _ in $(seq 1 60); do
-    if curl --silent --fail --output /dev/null "$MOODLE_URL/login/index.php"; then
+    if curl --silent --fail --connect-timeout 2 --max-time 5 --output /dev/null "$MOODLE_URL/login/index.php"; then
         break
     fi
     sleep 2
 done
-curl --silent --fail --output /dev/null "$MOODLE_URL/login/index.php"
+curl --silent --fail --connect-timeout 2 --max-time 5 --output /dev/null "$MOODLE_URL/login/index.php"
 
 echo "Moodle $MOODLE_VERSION is ready at $MOODLE_URL" >&2
-cat <<VARS
-export MOODLETESTGEN_MOODLE_DOCKER_URL=$MOODLE_URL
-export MOODLETESTGEN_MOODLE_DOCKER_USERNAME=$ADMIN_USERNAME
-export MOODLETESTGEN_MOODLE_DOCKER_PASSWORD=$ADMIN_PASSWORD
-export MOODLETESTGEN_MOODLE_DOCKER_COURSE_ID=$COURSE_ID
-VARS
+printf 'export MOODLETESTGEN_MOODLE_DOCKER_URL=%q\n' "$MOODLE_URL"
+printf 'export MOODLETESTGEN_MOODLE_DOCKER_USERNAME=%q\n' "$ADMIN_USERNAME"
+printf 'export MOODLETESTGEN_MOODLE_DOCKER_PASSWORD=%q\n' "$ADMIN_PASSWORD"
+printf 'export MOODLETESTGEN_MOODLE_DOCKER_COURSE_ID=%q\n' "$COURSE_ID"

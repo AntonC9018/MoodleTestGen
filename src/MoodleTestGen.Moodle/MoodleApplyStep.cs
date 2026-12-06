@@ -51,19 +51,45 @@ public static class MoodleApplySteps
 /// <c>moodle apply</c> stopped. Nothing is retried automatically: a blind retry of a mutation could
 /// duplicate questions or quizzes, so the user re-runs the command and preflight reports what exists.
 /// </summary>
-public sealed class MoodleApplyException(
-    MoodleApplyStep step,
-    bool moodleMayBeChanged,
-    string diagnosticsDirectory,
-    Exception innerException) : Exception(message: null, innerException)
+public sealed class MoodleApplyException : Exception
 {
-    public MoodleApplyStep Step { get; } = step;
+    private readonly IReadOnlyList<string> _extraSecrets;
+
+    public MoodleApplyException(
+        MoodleApplyStep step,
+        bool moodleMayBeChanged,
+        string diagnosticsDirectory,
+        Exception innerException)
+        : this(
+            step: step,
+            moodleMayBeChanged: moodleMayBeChanged,
+            diagnosticsDirectory: diagnosticsDirectory,
+            innerException: innerException,
+            extraSecrets: [])
+    {
+    }
+
+    internal MoodleApplyException(
+        MoodleApplyStep step,
+        bool moodleMayBeChanged,
+        string diagnosticsDirectory,
+        Exception innerException,
+        IReadOnlyList<string> extraSecrets)
+        : base(message: null, innerException)
+    {
+        Step = step;
+        MoodleMayBeChanged = moodleMayBeChanged;
+        DiagnosticsDirectory = diagnosticsDirectory;
+        _extraSecrets = extraSecrets;
+    }
+
+    public MoodleApplyStep Step { get; }
 
     /// <summary>Whether a mutating step had started, so Moodle may hold part of the change.</summary>
-    public bool MoodleMayBeChanged { get; } = moodleMayBeChanged;
+    public bool MoodleMayBeChanged { get; }
 
     /// <summary>Where the screenshot, HTML and trace were written; empty when none could be written.</summary>
-    public string DiagnosticsDirectory { get; } = diagnosticsDirectory;
+    public string DiagnosticsDirectory { get; }
 
     public bool HasDiagnostics => DiagnosticsDirectory.Length > 0;
 
@@ -72,8 +98,8 @@ public sealed class MoodleApplyException(
         get
         {
             var step = MoodleApplySteps.Describe(Step);
-            // Playwright messages can quote links that carry the session key.
-            var cause = MoodleDiagnostics.Scrub(InnerException!.Message);
+            // Playwright messages can quote links that carry the session key or typed secrets.
+            var cause = MoodleDiagnostics.Scrub(InnerException!.Message, _extraSecrets);
             var next = MoodleMayBeChanged
                 ? "Moodle may already contain part of the change; nothing was retried. "
                     + "Re-run `moodle apply` (try --dry-run first): preflight reports what already exists "

@@ -34,16 +34,49 @@ public sealed class BrowserHelpersTests
 
     [Theory]
     [InlineData("""<input type="hidden" name="sesskey" value="AbC123xyz9">""")]
+    [InlineData("""<input type="hidden" name="sesskey" id="id_sesskey" value="AbC123xyz9">""")]
+    [InlineData("""<input value="AbC123xyz9" type="hidden" name="sesskey">""")]
+    [InlineData("""<input value='AbC123xyz9' class="token" name='logintoken' />""")]
+    [InlineData("""<input value=AbC123xyz9 name=sesskey>""")]
     [InlineData("""M.cfg = {"sesskey":"AbC123xyz9","userId":2}""")]
     [InlineData("http://moodle.example.edu/mod/quiz/edit.php?cmid=3&sesskey=AbC123xyz9")]
     [InlineData("""{&quot;sesskey&quot;:&quot;AbC123xyz9&quot;}""")]
     [InlineData("""<input name="logintoken" value="AbC123xyz9">""")]
-    public void ScrubRedactsSessionKeys(string text)
+    [InlineData("Cookie: MoodleSession=AbC123xyz9; path=/")]
+    [InlineData("Set-Cookie: MoodleSessionTest=AbC123xyz9; HttpOnly")]
+    [InlineData("Authorization: Bearer AbC123xyz9\r\nHost: moodle.example.edu")]
+    [InlineData("Authorization: Basic AbC123xyz9")]
+    [InlineData("""{"Authorization": "Bearer AbC123xyz9"}""")]
+    public void ScrubRedactsSessionKeysCookiesAndAuthorizationHeaders(string text)
     {
         var scrubbed = MoodleDiagnostics.Scrub(text);
 
         Assert.DoesNotContain(expectedSubstring: "AbC123xyz9", actualString: scrubbed);
         Assert.Contains(expectedSubstring: "REDACTED", actualString: scrubbed);
+    }
+
+    [Fact]
+    public void ScrubRedactsConfiguredSecretsWithoutTouchingUnrelatedInputs()
+    {
+        var html = """<input type="hidden" name="courseid" value="42"> failed for p@ss&word!""";
+
+        var scrubbed = MoodleDiagnostics.Scrub(html, extraSecrets: ["p@ss&word!"]);
+
+        Assert.Contains(expectedSubstring: "value=\"42\"", actualString: scrubbed);
+        Assert.DoesNotContain(expectedSubstring: "p@ss&word!", actualString: scrubbed);
+        Assert.Contains(expectedSubstring: "REDACTED", actualString: scrubbed);
+    }
+
+    [Fact]
+    public void ScrubRedactsHtmlAndUrlEncodedSecrets()
+    {
+        var text = "url=p%40ss%26word html=p@ss&amp;word";
+
+        var scrubbed = MoodleDiagnostics.Scrub(text, extraSecrets: ["p@ss&word"]);
+
+        Assert.DoesNotContain(expectedSubstring: "p%40ss%26word", actualString: scrubbed);
+        Assert.DoesNotContain(expectedSubstring: "p@ss&amp;word", actualString: scrubbed);
+        Assert.Equal(expected: "url=REDACTED html=REDACTED", actual: scrubbed);
     }
 
     [Fact]

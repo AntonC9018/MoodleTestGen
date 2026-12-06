@@ -34,14 +34,16 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
         IPage page)
     {
         Options = options;
+        ExtraSecrets = options.Password.Length > 0 ? [options.Password] : [];
         _playwright = playwright;
         _browser = browser;
         _context = context;
         Page = page;
-        Diagnostics = new MoodleDiagnostics(page);
+        Diagnostics = new MoodleDiagnostics(page, ExtraSecrets);
     }
 
     public MoodleConnectionOptions Options { get; }
+    public IReadOnlyList<string> ExtraSecrets { get; }
     public IPage Page { get; }
     public MoodleDiagnostics Diagnostics { get; }
 
@@ -247,19 +249,59 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
     }
 
     /// <summary>Saves the cookies of the signed-in session, readable only by the current user.</summary>
-    public async Task SaveStorageStateAsync()
+    public async Task SaveStorageStateAsync(CancellationToken cancellationToken = default)
     {
+        var json = await _context.StorageStateAsync();
         var path = Path.GetFullPath(Options.StorageStatePath);
         var directory = Path.GetDirectoryName(path)!;
-        Directory.CreateDirectory(directory);
-        var options = new BrowserContextStorageStateOptions
+        MoodleDiagnostics.CreatePrivateDirectory(directory);
+        var fileName = Path.GetFileName(path);
+        var tempFileName = $".{fileName}.{Guid.NewGuid():N}.tmp";
+        var tempPath = Path.Combine(path1: directory, path2: tempFileName);
+        var streamOptions = new FileStreamOptions
         {
-            Path = path,
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
         };
-        await _context.StorageStateAsync(options);
         if (!OperatingSystem.IsWindows())
         {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            streamOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+        try
+        {
+            await using (var stream = new FileStream(tempPath, streamOptions))
+            {
+                await using (var writer = new StreamWriter(stream))
+                {
+                    await writer.WriteAsync(json.AsMemory(), cancellationToken);
+                    await writer.FlushAsync(cancellationToken);
+                    await stream.FlushAsync(cancellationToken);
+                }
+            }
+            File.Move(sourceFileName: tempPath, destFileName: path, overwrite: true);
+        }
+        catch
+        {
+            TryDeleteFile(tempPath);
+            throw;
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
     }
 

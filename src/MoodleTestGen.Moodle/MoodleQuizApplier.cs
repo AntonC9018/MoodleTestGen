@@ -63,11 +63,13 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         }
         catch (Exception exception)
         {
+            IReadOnlyList<string> extraSecrets = options.Password.Length > 0 ? [options.Password] : [];
             throw new MoodleApplyException(
                 step: MoodleApplyStep.Connect,
                 moodleMayBeChanged: false,
                 diagnosticsDirectory: "",
-                innerException: exception);
+                innerException: exception,
+                extraSecrets: extraSecrets);
         }
     }
 
@@ -320,7 +322,8 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
                 step: step,
                 moodleMayBeChanged: _moodleMayBeChanged,
                 diagnosticsDirectory: diagnostics,
-                innerException: exception);
+                innerException: exception,
+                extraSecrets: _session.ExtraSecrets);
         }
     }
 
