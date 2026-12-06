@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Xml.Linq;
 using MoodleTestGen;
 using MoodleTestGen.Print;
+using static Anton.Utilities.RichText.RichTextFactory;
 
 namespace MoodleTestGen.Print.Tests;
 
@@ -145,6 +146,44 @@ public sealed class PrintTests
             var renderedText = ReadDocxText(generatedPath);
             Assert.Contains(expectedSubstring: "CUSTOM-BANNER-42", actualString: renderedText);
             Assert.Contains(expectedSubstring: "Synthetic quiz", actualString: renderedText);
+        }
+        finally
+        {
+            Directory.Delete(path: outputDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DefaultPrintExamModelEscapesDoublePipeInsideRichText()
+    {
+        var outputDirectory = CreateTemporaryDirectory();
+        try
+        {
+            var builder = new QuizBuilder();
+            builder.Languages(Language.En);
+            builder.MultiChoice(question =>
+            {
+                question.Name("logical-or");
+                question.Question(text => text.RichText($"Does {Code("a || b")} short-circuit?"));
+                question.Answer(answer =>
+                {
+                    answer.RichText($"Yes, {Code("||")} skips the right operand.");
+                    answer.Correct();
+                });
+            });
+            var quiz = builder.Build("Operators");
+            var pipelineBuilder = new PrintExamPipelineBuilder
+            {
+                Language = Language.En,
+            };
+            var pipeline = pipelineBuilder.Build();
+
+            var files = await pipeline.PrintAsync(quiz: quiz, outputDirectory: outputDirectory);
+
+            Assert.Single(files);
+            var renderedText = ReadDocxText(files[0].InputPath);
+            Assert.Contains(expectedSubstring: "a || b", actualString: renderedText);
+            Assert.Contains(expectedSubstring: "Yes, || skips the right operand.", actualString: renderedText);
         }
         finally
         {

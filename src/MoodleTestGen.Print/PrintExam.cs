@@ -423,6 +423,8 @@ public static class DefaultPrintExamModelMapper
     {
         var runs = new StringBuilder();
         richText.ToDocxRunsXml(runs, new());
-        return $"||{runs}||";
+        var escapedRuns = runs.ToString()
+            .Replace(oldValue: "||", newValue: "|&#124;", comparisonType: StringComparison.Ordinal);
+        return $"||{escapedRuns}||";
     }
 }
