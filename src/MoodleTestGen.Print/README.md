@@ -20,10 +20,12 @@ var pipeline = new PrintExamPipeline<DefaultPrintExamModel>(
 var files = await pipeline.PrintAsync(quiz, outputDirectory: "./out");
 ```
 
-Use `IVariantSplitter` implementations directly or provide a custom splitter and
-`Func<PrintExamContext, TModel>` mapper. Add a `GradingScale` through `PrintExamOptions` when
-needed. Pass an `IDocxPdfConverter` to `PrintAsync` to also create PDFs. Rich text is converted to
-WordprocessingML runs by `Anton.Utilities.RichText.Docx`.
+Use `PrintExamPipelineBuilder` (with `UseModel(...)` and `Build()` returning
+`IPrintExamPipeline`) or construct `PrintExamPipeline<TModel>` directly. Use `IVariantSplitter`
+implementations directly or provide a custom splitter and `Func<PrintExamContext, TModel>` mapper.
+Add a `GradingScale` through `PrintExamOptions` or `PrintExamPipelineBuilder` when needed. Pass an
+`IDocxPdfConverter` to `PrintAsync` to also create PDFs. Rich text is converted to WordprocessingML
+runs by `Anton.Utilities.RichText.Docx`.
 
 Files are named `<quiz>-<language>-variant-<n>.docx` (and `.pdf`). They are rendered into a private
 staging subdirectory of the output directory and moved to their final names only after every

@@ -165,8 +165,72 @@ public sealed record PrintExamOptions
     public TimeSpan ProcessTimeout { get; init; }
 }
 
-public sealed class PrintExamPipeline<TModel>(PrintExamOptions options, Func<PrintExamContext, TModel> modelMapper)
+public interface IPrintExamPipeline
 {
+    /// <summary>Renders the DOCX files only; the returned PDF paths are where a conversion would write.</summary>
+    Task<IReadOnlyList<DocxPdfFile>> PrintAsync(
+        Quiz quiz,
+        string outputDirectory,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Renders the DOCX files and converts them to PDF with the given converter.</summary>
+    Task<IReadOnlyList<DocxPdfFile>> PrintAsync(
+        Quiz quiz,
+        string outputDirectory,
+        IDocxPdfConverter pdfConverter,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed class PrintExamPipelineBuilder
+{
+    private Func<PrintExamOptions, IPrintExamPipeline> _pipelineFactory = CreateDefaultPipeline;
+
+    /// <summary>
+    /// Path to the DOCX template. When null or whitespace, <see cref="Build"/> resolves the embedded sample template.
+    /// </summary>
+    public string? TemplatePath { get; set; }
+    public TimeSpan Duration { get; set; } = TimeSpan.FromHours(1);
+    public Language Language { get; set; } = Language.En;
+    public OptionalGradingScale GradingScale { get; set; }
+    public IVariantSplitter VariantSplitter { get; set; } = new SingleVariant();
+
+    /// <summary>The time limit of the Node.js rendering of each variant; the default value means 10 minutes.</summary>
+    public TimeSpan ProcessTimeout { get; set; }
+
+    public PrintExamPipelineBuilder UseModel<TModel>(Func<PrintExamContext, TModel> modelMapper)
+    {
+        _pipelineFactory = options => new PrintExamPipeline<TModel>(options, modelMapper);
+        return this;
+    }
+
+    public IPrintExamPipeline Build()
+    {
+        var templatePath = string.IsNullOrWhiteSpace(TemplatePath)
+            ? PrintTemplates.GetSampleTemplatePath()
+            : TemplatePath;
+        var options = new PrintExamOptions
+        {
+            TemplatePath = templatePath,
+            Duration = Duration,
+            Language = Language,
+            GradingScale = GradingScale,
+            VariantSplitter = VariantSplitter,
+            ProcessTimeout = ProcessTimeout,
+        };
+        return _pipelineFactory(options);
+    }
+
+    private static IPrintExamPipeline CreateDefaultPipeline(PrintExamOptions options)
+    {
+        return new PrintExamPipeline<DefaultPrintExamModel>(options, DefaultPrintExamModelMapper.Map);
+    }
+}
+
+public sealed class PrintExamPipeline<TModel>(PrintExamOptions options, Func<PrintExamContext, TModel> modelMapper)
+    : IPrintExamPipeline
+{
+    internal PrintExamOptions Options => options;
+
     /// <summary>Renders the DOCX files only; the returned PDF paths are where a conversion would write.</summary>
     public Task<IReadOnlyList<DocxPdfFile>> PrintAsync(
         Quiz quiz,
@@ -359,6 +423,8 @@ public static class DefaultPrintExamModelMapper
     {
         var runs = new StringBuilder();
         richText.ToDocxRunsXml(runs, new());
-        return $"||{runs}||";
+        var escapedRuns = runs.ToString()
+            .Replace(oldValue: "||", newValue: "|&#124;", comparisonType: StringComparison.Ordinal);
+        return $"||{escapedRuns}||";
     }
 }

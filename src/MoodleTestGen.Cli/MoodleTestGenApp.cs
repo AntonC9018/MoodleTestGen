@@ -12,12 +12,15 @@ public sealed class MoodleTestGenApp
 {
     private readonly string[] _args;
     private readonly List<RegisteredQuiz> _quizzes = new();
+    private readonly List<Action<PrintExamPipelineBuilder>> _printConfigurators = new();
     private readonly IConfiguration _configuration;
+    private readonly string? _printTemplateOverride;
 
-    private MoodleTestGenApp(string[] args, IConfiguration configuration)
+    private MoodleTestGenApp(string[] args, IConfiguration configuration, string? printTemplateOverride)
     {
         _args = args;
         _configuration = configuration;
+        _printTemplateOverride = printTemplateOverride;
     }
 
     public static MoodleTestGenApp CreateBuilder(
@@ -41,16 +44,45 @@ public sealed class MoodleTestGenApp
         var flagValues = FlagValues(args);
         builder.AddInMemoryCollection(flagValues);
         var configuration = builder.Build();
-        return new MoodleTestGenApp(args, configuration);
+        var printTemplateOverride = flagValues.TryGetValue("Print:TemplatePath", out var printTemplateFlag)
+            && !string.IsNullOrWhiteSpace(printTemplateFlag)
+                ? printTemplateFlag
+                : null;
+        return new MoodleTestGenApp(args, configuration, printTemplateOverride);
+    }
+
+    /// <summary>Registers app-wide configuration applied to the <c>print</c> pipeline for every quiz.</summary>
+    public MoodleTestGenApp ConfigurePrint(Action<PrintExamPipelineBuilder> configure)
+    {
+        _printConfigurators.Add(configure);
+        return this;
     }
 
     public MoodleTestGenApp AddQuiz(string name, Action<QuizBuilder> configure)
     {
-        return AddQuiz(name: name, configure: configure, moodleSettings: new MoodleQuizSettings());
+        return AddQuiz(
+            name: name,
+            configure: configure,
+            moodleSettings: null,
+            configurePrint: null);
     }
 
     /// <summary>Registers a quiz together with the settings <c>moodle apply</c> gives the Moodle Quiz.</summary>
     public MoodleTestGenApp AddQuiz(string name, Action<QuizBuilder> configure, MoodleQuizSettings moodleSettings)
+    {
+        return AddQuiz(
+            name: name,
+            configure: configure,
+            moodleSettings: moodleSettings,
+            configurePrint: null);
+    }
+
+    /// <summary>Registers a quiz with optional Moodle settings and per-quiz <c>print</c> pipeline configuration.</summary>
+    public MoodleTestGenApp AddQuiz(
+        string name,
+        Action<QuizBuilder> configure,
+        MoodleQuizSettings? moodleSettings = null,
+        Action<PrintExamPipelineBuilder>? configurePrint = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if (!QuizName.IsValid(name))
@@ -64,7 +96,12 @@ public sealed class MoodleTestGenApp
         var builder = new QuizBuilder();
         configure(builder);
         var quiz = builder.Build(name);
-        _quizzes.Add(new RegisteredQuiz(Name: name, Quiz: quiz, MoodleSettings: moodleSettings));
+        var resolvedMoodleSettings = moodleSettings ?? new MoodleQuizSettings();
+        _quizzes.Add(new RegisteredQuiz(
+            Name: name,
+            Quiz: quiz,
+            MoodleSettings: resolvedMoodleSettings,
+            ConfigurePrint: configurePrint));
         return this;
     }
 
@@ -88,10 +125,21 @@ public sealed class MoodleTestGenApp
             keySelector: quiz => quiz.Name,
             elementSelector: quiz => quiz.MoodleSettings,
             comparer: StringComparer.OrdinalIgnoreCase);
+        var quizPrintConfigurators = _quizzes
+            .Where(quiz => quiz.ConfigurePrint is not null)
+            .ToDictionary(
+                keySelector: quiz => quiz.Name,
+                elementSelector: quiz => quiz.ConfigurePrint!,
+                comparer: StringComparer.OrdinalIgnoreCase);
         var state = new AppState(
             Quizzes: quizDictionary,
             MoodleQuizSettings: moodleSettings,
-            Configuration: _configuration);
+            Configuration: _configuration)
+        {
+            PrintConfigurators = _printConfigurators.ToArray(),
+            QuizPrintConfigurators = quizPrintConfigurators,
+            PrintTemplateOverride = _printTemplateOverride,
+        };
         var runner = new AppRunner<Commands>();
         runner.UseDependencyResolver(new AppStateResolver(state));
         return runner;
@@ -161,12 +209,22 @@ public sealed class MoodleTestGenApp
             ["--print-template"] = "Print:TemplatePath"
         };
 
-    private sealed record RegisteredQuiz(string Name, Quiz Quiz, MoodleQuizSettings MoodleSettings);
+    private sealed record RegisteredQuiz(
+        string Name,
+        Quiz Quiz,
+        MoodleQuizSettings MoodleSettings,
+        Action<PrintExamPipelineBuilder>? ConfigurePrint);
 
     public sealed record AppState(
         IReadOnlyDictionary<string, Quiz> Quizzes,
         IReadOnlyDictionary<string, MoodleQuizSettings> MoodleQuizSettings,
-        IConfiguration Configuration);
+        IConfiguration Configuration)
+    {
+        public IReadOnlyList<Action<PrintExamPipelineBuilder>> PrintConfigurators { get; init; } = [];
+        public IReadOnlyDictionary<string, Action<PrintExamPipelineBuilder>> QuizPrintConfigurators { get; init; } =
+            new Dictionary<string, Action<PrintExamPipelineBuilder>>(StringComparer.OrdinalIgnoreCase);
+        public string? PrintTemplateOverride { get; init; }
+    }
 
     private sealed class AppStateResolver(AppState state) : CommandDotNet.Builders.IDependencyResolver
     {
@@ -274,31 +332,37 @@ public sealed class MoodleTestGenApp
             [Option('o', "output")] string? output = null,
             [Option('t', "template")] string? template = null,
             [Option('l', "language")] string? language = null,
-            [Option("duration")] string duration = "01:00:00",
+            [Option("duration")] string? duration = null,
             [Option("pdf")] bool pdf = false,
             IConsole? console = null,
             CancellationToken cancellationToken = default)
         {
             var state = _state;
             var model = state.Quizzes[quiz];
+            IReadOnlyList<Language> selectedLanguages;
+            if (language is null)
+            {
+                selectedLanguages = model.Languages;
+            }
+            else
+            {
+                var requestedLanguage = Language.Parse(language);
+                if (!model.Languages.Contains(requestedLanguage))
+                {
+                    throw new ArgumentException(
+                        message: "The requested print language is not configured for this quiz.",
+                        paramName: nameof(language));
+                }
+                selectedLanguages = [requestedLanguage];
+            }
             output ??= state.Configuration["Output:Directory"] ?? "out";
-            template ??= state.Configuration["Print:TemplatePath"];
-            if (string.IsNullOrWhiteSpace(template))
-            {
-                template = PrintTemplates.GetSampleTemplatePath();
-            }
-            var printLanguage = model.Languages[0];
-            if (language is not null)
-            {
-                printLanguage = Language.Parse(language);
-            }
-            var options = new PrintExamOptions
-            {
-                TemplatePath = template,
-                Duration = TimeSpan.Parse(duration),
-                Language = printLanguage,
-            };
+            var configuredTemplate = state.Configuration["Print:TemplatePath"];
+            var cliTemplate = string.IsNullOrWhiteSpace(template) ? null : template;
+            TimeSpan? cliDuration = duration is null ? null : TimeSpan.Parse(duration);
+            var commandConsole = console ?? throw new InvalidOperationException();
             IDocxPdfConverter? converter = null;
+            Directory.CreateDirectory(output);
+            var batchStagingDirectory = CreateBatchStagingDirectory(output);
             try
             {
                 if (pdf)
@@ -307,21 +371,64 @@ public sealed class MoodleTestGenApp
                         libreOfficePath: state.Configuration["Tools:LibreOfficePath"],
                         cancellationToken: cancellationToken);
                 }
-                var pipeline = new PrintExamPipeline<DefaultPrintExamModel>(
-                    options,
-                    DefaultPrintExamModelMapper.Map);
-                var generated = converter is null
-                    ? await pipeline.PrintAsync(
-                        quiz: model,
-                        outputDirectory: output,
-                        cancellationToken: cancellationToken)
-                    : await pipeline.PrintAsync(
-                        quiz: model,
-                        outputDirectory: output,
-                        pdfConverter: converter,
-                        cancellationToken: cancellationToken);
-                var commandConsole = console ?? throw new InvalidOperationException();
-                foreach (var file in generated)
+                var stagedFiles = new List<DocxPdfFile>();
+                foreach (var selectedLanguage in selectedLanguages)
+                {
+                    var pipelineBuilder = new PrintExamPipelineBuilder
+                    {
+                        Language = selectedLanguage,
+                        Duration = TimeSpan.FromHours(1),
+                    };
+                    if (!string.IsNullOrWhiteSpace(configuredTemplate))
+                    {
+                        pipelineBuilder.TemplatePath = configuredTemplate;
+                    }
+                    foreach (var configurePrint in state.PrintConfigurators)
+                    {
+                        configurePrint(pipelineBuilder);
+                    }
+                    if (state.QuizPrintConfigurators.TryGetValue(quiz, out var configureQuizPrint))
+                    {
+                        configureQuizPrint(pipelineBuilder);
+                    }
+                    var explicitTemplate = cliTemplate ?? state.PrintTemplateOverride;
+                    if (explicitTemplate is not null)
+                    {
+                        pipelineBuilder.TemplatePath = explicitTemplate;
+                    }
+                    if (cliDuration is { } explicitDuration)
+                    {
+                        pipelineBuilder.Duration = explicitDuration;
+                    }
+                    pipelineBuilder.Language = selectedLanguage;
+                    var pipeline = pipelineBuilder.Build();
+                    var generated = converter is null
+                        ? await pipeline.PrintAsync(
+                            quiz: model,
+                            outputDirectory: batchStagingDirectory,
+                            cancellationToken: cancellationToken)
+                        : await pipeline.PrintAsync(
+                            quiz: model,
+                            outputDirectory: batchStagingDirectory,
+                            pdfConverter: converter,
+                            cancellationToken: cancellationToken);
+                    stagedFiles.AddRange(generated);
+                }
+                var publishedFiles = new List<DocxPdfFile>(stagedFiles.Count);
+                foreach (var stagedFile in stagedFiles)
+                {
+                    var docxFileName = Path.GetFileName(stagedFile.InputPath);
+                    var finalDocxPath = Path.Combine(path1: output, path2: docxFileName);
+                    File.Move(sourceFileName: stagedFile.InputPath, destFileName: finalDocxPath, overwrite: true);
+                    var pdfFileName = Path.GetFileName(stagedFile.OutputPath);
+                    var finalPdfPath = Path.Combine(path1: output, path2: pdfFileName);
+                    if (pdf)
+                    {
+                        File.Move(sourceFileName: stagedFile.OutputPath, destFileName: finalPdfPath, overwrite: true);
+                    }
+                    publishedFiles.Add(new DocxPdfFile(InputPath: finalDocxPath, OutputPath: finalPdfPath));
+                }
+                foreach (var file in publishedFiles)
                 {
                     commandConsole.WriteLine(file.InputPath);
                     if (pdf)
@@ -336,7 +443,27 @@ public sealed class MoodleTestGenApp
                 {
                     await converter.DisposeAsync();
                 }
+                if (Directory.Exists(batchStagingDirectory))
+                {
+                    Directory.Delete(path: batchStagingDirectory, recursive: true);
+                }
             }
+        }
+
+        private static string CreateBatchStagingDirectory(string outputDirectory)
+        {
+            var name = $".print-batch-staging-{Guid.NewGuid():N}";
+            var path = Path.Combine(path1: outputDirectory, path2: name);
+            if (OperatingSystem.IsWindows())
+            {
+                Directory.CreateDirectory(path);
+            }
+            else
+            {
+                var privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+                Directory.CreateDirectory(path: path, unixCreateMode: privateMode);
+            }
+            return path;
         }
 
     }

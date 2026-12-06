@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Xml.Linq;
 using MoodleTestGen;
 using MoodleTestGen.Print;
+using static Anton.Utilities.RichText.RichTextFactory;
 
 namespace MoodleTestGen.Print.Tests;
 
@@ -61,6 +62,168 @@ public sealed class PrintTests
         Assert.Equal(expected: 2, actual: scale.GradeFor(0));
         Assert.Equal(expected: 1, actual: scale.GradeFor(10));
         Assert.Null(scale.GradeFor(11));
+    }
+
+    [Fact]
+    public void PipelineBuilderResolvesDefaultsLazilyAndSupportsCustomModelAndOptions()
+    {
+        var defaultPipeline = new PrintExamPipelineBuilder().Build();
+        var typedDefault = Assert.IsType<PrintExamPipeline<DefaultPrintExamModel>>(defaultPipeline);
+        Assert.Equal(expected: PrintTemplates.GetSampleTemplatePath(), actual: typedDefault.Options.TemplatePath);
+        Assert.Equal(expected: TimeSpan.FromHours(1), actual: typedDefault.Options.Duration);
+        Assert.Equal(expected: Language.En, actual: typedDefault.Options.Language);
+        Assert.False(typedDefault.Options.GradingScale.HasValue);
+        Assert.IsType<SingleVariant>(typedDefault.Options.VariantSplitter);
+        Assert.Equal(expected: TimeSpan.Zero, actual: typedDefault.Options.ProcessTimeout);
+
+        var scale = new GradingScale([
+            new ScoreRelation(Grade: 10, Points: new PointsRange(From: 0, ToInclusive: 10)),
+        ]);
+        var splitter = new RoundRobinByGrade(variantCount: 2);
+        var builder = new PrintExamPipelineBuilder
+        {
+            TemplatePath = "/custom/template.docx",
+            Duration = TimeSpan.FromMinutes(90),
+            Language = Language.Ro,
+            GradingScale = scale,
+            VariantSplitter = splitter,
+            ProcessTimeout = TimeSpan.FromMinutes(5),
+        };
+        builder.UseModel(context => new CustomPrintModel(
+            QuizName: context.Quiz.Name,
+            CustomBanner: "Configured banner",
+            Duration: context.Duration.ToString(),
+            Questions: []));
+
+        var customPipeline = builder.Build();
+        var typedCustom = Assert.IsType<PrintExamPipeline<CustomPrintModel>>(customPipeline);
+        Assert.Equal(expected: "/custom/template.docx", actual: typedCustom.Options.TemplatePath);
+        Assert.Equal(expected: TimeSpan.FromMinutes(90), actual: typedCustom.Options.Duration);
+        Assert.Equal(expected: Language.Ro, actual: typedCustom.Options.Language);
+        Assert.True(typedCustom.Options.GradingScale.HasValue);
+        Assert.Same(expected: splitter, actual: typedCustom.Options.VariantSplitter);
+        Assert.Equal(expected: TimeSpan.FromMinutes(5), actual: typedCustom.Options.ProcessTimeout);
+    }
+
+    [Fact]
+    public async Task PipelineBuilderCustomModelRendersDocxThroughInterface()
+    {
+        var outputDirectory = CreateTemporaryDirectory();
+        var customTemplatePath = Path.Combine(path1: outputDirectory, path2: "custom-template.docx");
+        try
+        {
+            CreatePatchedTemplate(
+                destinationPath: customTemplatePath,
+                searchText: "Sample print exam: {QuizName}",
+                replacementText: "Custom banner: {CustomBanner} ({QuizName})");
+            PrintExamContext? captured = null;
+            var builder = new PrintExamPipelineBuilder
+            {
+                TemplatePath = customTemplatePath,
+                Duration = TimeSpan.FromMinutes(45),
+                Language = Language.En,
+            };
+            builder.UseModel(context =>
+            {
+                captured = context;
+                var defaultModel = DefaultPrintExamModelMapper.Map(context);
+                return new CustomPrintModel(
+                    QuizName: defaultModel.QuizName,
+                    CustomBanner: "CUSTOM-BANNER-42",
+                    Duration: defaultModel.Duration,
+                    Questions: defaultModel.Questions);
+            });
+            IPrintExamPipeline pipeline = builder.Build();
+            var quiz = CreateQuiz();
+            var files = await pipeline.PrintAsync(quiz: quiz, outputDirectory: outputDirectory);
+
+            Assert.Single(files);
+            var generatedPath = files[0].InputPath;
+            Assert.True(File.Exists(generatedPath));
+            Assert.NotNull(captured);
+            Assert.Equal(expected: TimeSpan.FromMinutes(45), actual: captured.Duration);
+            Assert.Equal(expected: Language.En, actual: captured.Language);
+            var renderedText = ReadDocxText(generatedPath);
+            Assert.Contains(expectedSubstring: "CUSTOM-BANNER-42", actualString: renderedText);
+            Assert.Contains(expectedSubstring: "Synthetic quiz", actualString: renderedText);
+        }
+        finally
+        {
+            Directory.Delete(path: outputDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DefaultPrintExamModelEscapesDoublePipeInsideRichText()
+    {
+        var outputDirectory = CreateTemporaryDirectory();
+        try
+        {
+            var builder = new QuizBuilder();
+            builder.Languages(Language.En);
+            builder.MultiChoice(question =>
+            {
+                question.Name("logical-or");
+                question.Question(text => text.RichText($"Does {Code("a || b")} short-circuit?"));
+                question.Answer(answer =>
+                {
+                    answer.RichText($"Yes, {Code("||")} skips the right operand.");
+                    answer.Correct();
+                });
+            });
+            var quiz = builder.Build("Operators");
+            var pipelineBuilder = new PrintExamPipelineBuilder
+            {
+                Language = Language.En,
+            };
+            var pipeline = pipelineBuilder.Build();
+
+            var files = await pipeline.PrintAsync(quiz: quiz, outputDirectory: outputDirectory);
+
+            Assert.Single(files);
+            var renderedText = ReadDocxText(files[0].InputPath);
+            Assert.Contains(expectedSubstring: "a || b", actualString: renderedText);
+            Assert.Contains(expectedSubstring: "Yes, || skips the right operand.", actualString: renderedText);
+        }
+        finally
+        {
+            Directory.Delete(path: outputDirectory, recursive: true);
+        }
+    }
+
+    private sealed record CustomPrintModel(
+        string QuizName,
+        string CustomBanner,
+        string Duration,
+        IReadOnlyList<DefaultPrintQuestionModel> Questions);
+
+    private static void CreatePatchedTemplate(string destinationPath, string searchText, string replacementText)
+    {
+        var sampleTemplate = PrintTemplates.GetSampleTemplatePath();
+        File.Copy(sourceFileName: sampleTemplate, destFileName: destinationPath, overwrite: true);
+        using var archive = ZipFile.Open(destinationPath, ZipArchiveMode.Update);
+        var entry = archive.GetEntry("word/document.xml")!;
+        string xml;
+        using (var reader = new StreamReader(entry.Open()))
+        {
+            xml = reader.ReadToEnd();
+        }
+        var updatedXml = xml.Replace(oldValue: searchText, newValue: replacementText, comparisonType: StringComparison.Ordinal);
+        entry.Delete();
+        var replacementEntry = archive.CreateEntry("word/document.xml");
+        using var writer = new StreamWriter(replacementEntry.Open());
+        writer.Write(updatedXml);
+    }
+
+    private static string ReadDocxText(string docxPath)
+    {
+        using var archive = ZipFile.OpenRead(docxPath);
+        using var documentStream = archive.GetEntry("word/document.xml")!.Open();
+        var document = XDocument.Load(documentStream);
+        var textNodes = document.Descendants()
+            .Where(element => element.Name.LocalName == "t")
+            .Select(element => element.Value);
+        return string.Concat(values: textNodes);
     }
 
     [Fact]
