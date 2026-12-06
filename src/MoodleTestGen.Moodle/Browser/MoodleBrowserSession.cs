@@ -350,10 +350,18 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
     public async Task SaveStorageStateAsync(CancellationToken cancellationToken = default)
     {
         var json = await _context.StorageStateAsync();
-        var path = Path.GetFullPath(Options.StorageStatePath);
-        var directory = Path.GetDirectoryName(path)!;
-        MoodleDiagnostics.CreatePrivateDirectory(directory);
-        var fileName = Path.GetFileName(path);
+        await WritePrivateFileAsync(path: Options.StorageStatePath, content: json, cancellationToken: cancellationToken);
+    }
+
+    internal static async Task WritePrivateFileAsync(
+        string path,
+        string content,
+        CancellationToken cancellationToken = default)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(fullPath)!;
+        MoodleDiagnostics.EnsurePrivateParentDirectory(directory);
+        var fileName = Path.GetFileName(fullPath);
         var tempFileName = $".{fileName}.{Guid.NewGuid():N}.tmp";
         var tempPath = Path.Combine(path1: directory, path2: tempFileName);
         var streamOptions = new FileStreamOptions
@@ -372,12 +380,12 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
             {
                 await using (var writer = new StreamWriter(stream))
                 {
-                    await writer.WriteAsync(json.AsMemory(), cancellationToken);
+                    await writer.WriteAsync(content.AsMemory(), cancellationToken);
                     await writer.FlushAsync(cancellationToken);
                     await stream.FlushAsync(cancellationToken);
                 }
             }
-            File.Move(sourceFileName: tempPath, destFileName: path, overwrite: true);
+            File.Move(sourceFileName: tempPath, destFileName: fullPath, overwrite: true);
         }
         catch
         {

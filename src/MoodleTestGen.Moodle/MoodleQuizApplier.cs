@@ -410,16 +410,43 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             cancellationToken);
     }
 
-    /// <summary>Runs one step; on failure writes diagnostics and stops without retrying anything.</summary>
-    private async Task<T> RunStepAsync<T>(
+    /// <summary>Runs one step; on failure writes diagnostics (best effort) and stops without retrying anything.</summary>
+    private Task<T> RunStepAsync<T>(
         MoodleApplyStep step,
         Func<Task<T>> action,
+        CancellationToken cancellationToken)
+    {
+        Task<string> WriteDiagnostics(MoodleApplyStep failedStep, Exception error)
+        {
+            return _session.Diagnostics.WriteBundleAsync(_session, failedStep, error);
+        }
+        void MarkMutating()
+        {
+            _moodleMayBeChanged = true;
+        }
+        return ExecuteStepAsync(
+            step: step,
+            action: action,
+            writeDiagnosticsAsync: WriteDiagnostics,
+            getMoodleMayBeChanged: () => _moodleMayBeChanged,
+            markMutating: MarkMutating,
+            extraSecrets: _session.ExtraSecrets,
+            cancellationToken: cancellationToken);
+    }
+
+    internal static async Task<T> ExecuteStepAsync<T>(
+        MoodleApplyStep step,
+        Func<Task<T>> action,
+        Func<MoodleApplyStep, Exception, Task<string>> writeDiagnosticsAsync,
+        Func<bool> getMoodleMayBeChanged,
+        Action markMutating,
+        IReadOnlyList<string> extraSecrets,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (MoodleApplySteps.IsMutating(step))
         {
-            _moodleMayBeChanged = true;
+            markMutating();
         }
         try
         {
@@ -427,13 +454,28 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         }
         catch (Exception exception) when (exception is not MoodleApplyException and not OperationCanceledException)
         {
-            var diagnostics = await _session.Diagnostics.WriteBundleAsync(_session, step, exception);
+            var diagnostics = await TryWriteDiagnosticsAsync(writeDiagnosticsAsync, step, exception);
             throw new MoodleApplyException(
                 step: step,
-                moodleMayBeChanged: _moodleMayBeChanged,
+                moodleMayBeChanged: getMoodleMayBeChanged(),
                 diagnosticsDirectory: diagnostics,
                 innerException: exception,
-                extraSecrets: _session.ExtraSecrets);
+                extraSecrets: extraSecrets);
+        }
+    }
+
+    private static async Task<string> TryWriteDiagnosticsAsync(
+        Func<MoodleApplyStep, Exception, Task<string>> writeDiagnosticsAsync,
+        MoodleApplyStep step,
+        Exception cause)
+    {
+        try
+        {
+            return await writeDiagnosticsAsync(step, cause);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return "";
         }
     }
 

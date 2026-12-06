@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -10,13 +12,30 @@ namespace MoodleTestGen.Moodle.Browser;
 /// <summary>
 /// Collects browser events while the automation runs and, when a step fails, writes a bundle:
 /// <c>page.png</c>, <c>page.html</c>, <c>trace.zip</c> (open with <c>playwright show-trace</c>) and
-/// <c>diagnostics.json</c>. Session keys are redacted from the HTML and JSON; the trace may still
-/// contain session cookies, so the directory is created readable by the current user only.
+/// <c>diagnostics.json</c>. Session keys, cookies, authorization headers and configured secrets are
+/// redacted from HTML, JSON and text entries inside <c>trace.zip</c>, and the bundle directory is
+/// created readable by the current user only.
 /// </summary>
 internal sealed partial class MoodleDiagnostics
 {
     private const int MaximumEvents = 200;
     private const string Redacted = "REDACTED";
+
+    private static readonly UTF8Encoding Utf8WithoutBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    private static readonly HashSet<string> BinaryExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp",
+        ".woff", ".woff2", ".ttf", ".otf", ".eot",
+        ".pdf", ".zip", ".gz", ".mp4", ".webm", ".ogg", ".mp3", ".wasm",
+    };
+
+    private static readonly HashSet<string> TextExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".network", ".trace", ".stacks", ".json", ".html", ".htm",
+        ".txt", ".xml", ".js", ".mjs", ".cjs", ".css", ".svg", ".csv", ".map",
+    };
 
     private readonly Lock _lock = new();
     private readonly Queue<string> _events = new();
@@ -93,7 +112,11 @@ internal sealed partial class MoodleDiagnostics
         await CaptureAsync(problems, "trace.zip", async () =>
         {
             var tracePath = Path.Combine(path1: directory, path2: "trace.zip");
-            await session.StopTracingAsync(tracePath);
+            var stopped = await session.StopTracingAsync(tracePath);
+            if (stopped && File.Exists(tracePath))
+            {
+                ScrubTraceArchive(tracePath, _extraSecrets);
+            }
         });
         var pendingJs = new JsonArray();
         await CaptureAsync(problems, "pending_js", async () =>
@@ -151,6 +174,10 @@ internal sealed partial class MoodleDiagnostics
         }
     }
 
+    /// <summary>
+    /// Creates an app-owned directory and enforces <c>0700</c> permissions on Unix.
+    /// Do not use for user-configured parent directories that may already exist.
+    /// </summary>
     internal static void CreatePrivateDirectory(string directory)
     {
         if (OperatingSystem.IsWindows())
@@ -161,6 +188,211 @@ internal sealed partial class MoodleDiagnostics
         const UnixFileMode PrivateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
         Directory.CreateDirectory(directory, PrivateMode);
         File.SetUnixFileMode(directory, PrivateMode);
+    }
+
+    /// <summary>
+    /// Ensures the parent directory of a private file exists. Only newly created directories receive
+    /// <c>0700</c> permissions on Unix; existing directories keep their current permissions.
+    /// </summary>
+    internal static void EnsurePrivateParentDirectory(string directory)
+    {
+        if (string.IsNullOrEmpty(directory) || Directory.Exists(directory))
+        {
+            return;
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(directory);
+            return;
+        }
+        const UnixFileMode PrivateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        Directory.CreateDirectory(directory, PrivateMode);
+    }
+
+    /// <summary>
+    /// Rewrites a Playwright <c>trace.zip</c> archive in place (via temp file + atomic move),
+    /// scrubbing text entries while keeping binary resources (e.g. screenshots and fonts) intact.
+    /// </summary>
+    internal static void ScrubTraceArchive(string tracePath, IReadOnlyList<string>? extraSecrets = null)
+    {
+        var fullPath = Path.GetFullPath(tracePath);
+        var directory = Path.GetDirectoryName(fullPath)!;
+        var fileName = Path.GetFileName(fullPath);
+        var tempFileName = $".{fileName}.{Guid.NewGuid():N}.tmp";
+        var tempPath = Path.Combine(path1: directory, path2: tempFileName);
+        var streamOptions = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+        };
+        if (!OperatingSystem.IsWindows())
+        {
+            streamOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+        try
+        {
+            using (var sourceStream = File.OpenRead(fullPath))
+            {
+                using (var sourceArchive = new ZipArchive(sourceStream, ZipArchiveMode.Read))
+                {
+                    using (var destStream = new FileStream(tempPath, streamOptions))
+                    {
+                        using (var destArchive = new ZipArchive(destStream, ZipArchiveMode.Create))
+                        {
+                            foreach (var sourceEntry in sourceArchive.Entries)
+                            {
+                                CopyAndScrubEntry(sourceEntry, destArchive, extraSecrets);
+                            }
+                        }
+                    }
+                }
+            }
+            File.Move(sourceFileName: tempPath, destFileName: fullPath, overwrite: true);
+        }
+        catch
+        {
+            TryDeleteFile(tempPath);
+            // Never leave an unscrubbed trace archive on disk if scrubbing failed.
+            TryDeleteFile(fullPath);
+            throw;
+        }
+    }
+
+    private static void CopyAndScrubEntry(
+        ZipArchiveEntry sourceEntry,
+        ZipArchive destArchive,
+        IReadOnlyList<string>? extraSecrets)
+    {
+        var destEntry = destArchive.CreateEntry(sourceEntry.FullName, CompressionLevel.Optimal);
+        destEntry.LastWriteTime = sourceEntry.LastWriteTime;
+        if (sourceEntry.FullName.EndsWith('/'))
+        {
+            if (sourceEntry.Length == 0)
+            {
+                return;
+            }
+        }
+        var extension = Path.GetExtension(sourceEntry.FullName);
+        if (BinaryExtensions.Contains(extension))
+        {
+            using var source = sourceEntry.Open();
+            using var dest = destEntry.Open();
+            source.CopyTo(dest);
+            return;
+        }
+        if (TextExtensions.Contains(extension))
+        {
+            using var source = sourceEntry.Open();
+            using var reader = new StreamReader(source, Utf8WithoutBom);
+            var text = reader.ReadToEnd();
+            var scrubbed = Scrub(text, extraSecrets);
+            using var dest = destEntry.Open();
+            using var writer = new StreamWriter(dest, Utf8WithoutBom);
+            writer.Write(scrubbed);
+            return;
+        }
+        var bytes = ReadEntryBytes(sourceEntry);
+        if (IsBinaryPayload(bytes, out var decodedText))
+        {
+            using var dest = destEntry.Open();
+            dest.Write(bytes);
+            return;
+        }
+        var scrubbedText = Scrub(decodedText, extraSecrets);
+        using (var dest = destEntry.Open())
+        {
+            using (var writer = new StreamWriter(dest, Utf8WithoutBom))
+            {
+                writer.Write(scrubbedText);
+            }
+        }
+    }
+
+    private static byte[] ReadEntryBytes(ZipArchiveEntry entry)
+    {
+        using var source = entry.Open();
+        using var buffer = new MemoryStream();
+        source.CopyTo(buffer);
+        return buffer.ToArray();
+    }
+
+    private static bool IsBinaryPayload(byte[] bytes, out string text)
+    {
+        text = "";
+        if (bytes.Length == 0)
+        {
+            return false;
+        }
+        var nulIndex = Array.IndexOf(bytes, (byte) 0);
+        if (nulIndex >= 0)
+        {
+            return true;
+        }
+        if (HasBinaryMagicHeader(bytes))
+        {
+            return true;
+        }
+        try
+        {
+            text = StrictUtf8.GetString(bytes);
+            return false;
+        }
+        catch (DecoderFallbackException)
+        {
+            return true;
+        }
+    }
+
+    private static bool HasBinaryMagicHeader(byte[] bytes)
+    {
+        ReadOnlySpan<byte> span = bytes;
+        if (span.StartsWith((ReadOnlySpan<byte>) [0x89, 0x50, 0x4E, 0x47])) // PNG
+        {
+            return true;
+        }
+        if (span.StartsWith((ReadOnlySpan<byte>) [0xFF, 0xD8, 0xFF])) // JPEG
+        {
+            return true;
+        }
+        if (span.StartsWith("GIF8"u8))
+        {
+            return true;
+        }
+        if (span.StartsWith((ReadOnlySpan<byte>) [0x1F, 0x8B])) // GZIP
+        {
+            return true;
+        }
+        if (span.StartsWith((ReadOnlySpan<byte>) [0x50, 0x4B, 0x03, 0x04])) // ZIP
+        {
+            return true;
+        }
+        if (span.StartsWith("wOF"u8)) // WOFF / WOFF2
+        {
+            return true;
+        }
+        if (span.StartsWith("%PDF"u8))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 
     internal static string Scrub(string text, IReadOnlyList<string>? extraSecrets = null)
@@ -174,36 +406,45 @@ internal sealed partial class MoodleDiagnostics
                 {
                     continue;
                 }
-                result = result.Replace(oldValue: secret, newValue: Redacted, comparisonType: StringComparison.Ordinal);
                 var htmlEncoded = WebUtility.HtmlEncode(secret);
-                if (!string.Equals(htmlEncoded, secret, StringComparison.Ordinal))
-                {
-                    result = result.Replace(
-                        oldValue: htmlEncoded,
-                        newValue: Redacted,
-                        comparisonType: StringComparison.Ordinal);
-                }
-                var urlEncoded = Uri.EscapeDataString(secret);
-                if (!string.Equals(urlEncoded, secret, StringComparison.Ordinal))
-                {
-                    result = result.Replace(
-                        oldValue: urlEncoded,
-                        newValue: Redacted,
-                        comparisonType: StringComparison.Ordinal);
-                }
+                var uriEncoded = Uri.EscapeDataString(secret);
+                var formEncoded = WebUtility.UrlEncode(secret);
+                var jsonEncoded = JsonEncodedText.Encode(secret);
+                result = ReplaceSecretVariant(text: result, variant: secret);
+                result = ReplaceSecretVariant(text: result, variant: htmlEncoded);
+                result = ReplaceSecretVariant(text: result, variant: uriEncoded);
+                result = ReplaceSecretVariant(text: result, variant: formEncoded);
+                result = ReplaceSecretVariant(text: result, variant: jsonEncoded.ToString());
             }
         }
         result = InputTagPattern()
             .Replace(input: result, evaluator: ScrubSecretInputTag);
         result = SecretPattern()
             .Replace(input: result, replacement: $"$1{Redacted}");
+        result = HarHeaderNameFirstPattern()
+            .Replace(input: result, replacement: $"$1{Redacted}$3");
+        result = HarHeaderValueFirstPattern()
+            .Replace(input: result, replacement: $"$1{Redacted}$3");
         result = MoodleSessionCookiePattern()
+            .Replace(input: result, replacement: $"$1{Redacted}");
+        result = JsonCookiePattern()
+            .Replace(input: result, replacement: $"$1{Redacted}$2");
+        result = HeaderCookiePattern()
             .Replace(input: result, replacement: $"$1{Redacted}");
         result = JsonAuthorizationPattern()
             .Replace(input: result, replacement: $"$1{Redacted}$2");
         result = HeaderAuthorizationPattern()
             .Replace(input: result, replacement: $"$1{Redacted}");
         return result;
+    }
+
+    private static string ReplaceSecretVariant(string text, string variant)
+    {
+        if (string.IsNullOrEmpty(variant))
+        {
+            return text;
+        }
+        return text.Replace(oldValue: variant, newValue: Redacted, comparisonType: StringComparison.Ordinal);
     }
 
     private static string ScrubSecretInputTag(Match match)
@@ -239,11 +480,31 @@ internal sealed partial class MoodleDiagnostics
         RegexOptions.IgnoreCase)]
     private static partial Regex SecretPattern();
 
+    /// <summary>HAR / Playwright trace header or cookie JSON objects with <c>name</c> before <c>value</c>.</summary>
+    [GeneratedRegex(
+        """("name"\s*:\s*"(?:(?:set-)?cookie|authorization|MoodleSession[A-Za-z0-9_-]*)"\s*,\s*"value"\s*:\s*")((?:[^"\\]|\\.)*)(")""",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex HarHeaderNameFirstPattern();
+
+    /// <summary>HAR / Playwright trace header or cookie JSON objects with <c>value</c> before <c>name</c>.</summary>
+    [GeneratedRegex(
+        """("value"\s*:\s*")((?:[^"\\]|\\.)*)("\s*,\s*"name"\s*:\s*"(?:(?:set-)?cookie|authorization|MoodleSession[A-Za-z0-9_-]*)")""",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex HarHeaderValueFirstPattern();
+
     /// <summary><c>MoodleSession</c> cookies in HTTP headers, URLs and JSON.</summary>
     [GeneratedRegex(
         """(\bMoodleSession[A-Za-z0-9_-]*(?:\s*=\s*|%3D|(?:%22|["'])?\s*(?::|%3A)\s*(?:%22|["'])?))[^;\s"'&<>]+""",
         RegexOptions.IgnoreCase)]
     private static partial Regex MoodleSessionCookiePattern();
+
+    /// <summary><c>Cookie</c> and <c>Set-Cookie</c> headers serialized as JSON key-value pairs.</summary>
+    [GeneratedRegex("""(["'](?:Set-)?Cookie["']\s*:\s*["'])(?:[^"'\\]|\\.)*(["'])""", RegexOptions.IgnoreCase)]
+    private static partial Regex JsonCookiePattern();
+
+    /// <summary><c>Cookie: ...</c> and <c>Set-Cookie: ...</c> HTTP header values.</summary>
+    [GeneratedRegex("""(\b(?:Set-)?Cookie\s*:\s*)[^\r\n"']+""", RegexOptions.IgnoreCase)]
+    private static partial Regex HeaderCookiePattern();
 
     /// <summary><c>Authorization</c> headers serialized as JSON key-value pairs.</summary>
     [GeneratedRegex("""(["']Authorization["']\s*:\s*["'])[^"']+(["'])""", RegexOptions.IgnoreCase)]

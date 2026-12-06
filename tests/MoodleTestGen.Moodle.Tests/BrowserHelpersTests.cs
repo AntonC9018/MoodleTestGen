@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Text;
 using System.Text.Json;
 using MoodleTestGen.Moodle.Browser;
 using MoodleTestGen.Moodle.Browser.Pages;
@@ -48,6 +50,10 @@ public sealed class BrowserHelpersTests
     [InlineData("Authorization: Bearer AbC123xyz9\r\nHost: moodle.example.edu")]
     [InlineData("Authorization: Basic AbC123xyz9")]
     [InlineData("""{"Authorization": "Bearer AbC123xyz9"}""")]
+    [InlineData("""{"name":"cookie","value":"MoodleSession=AbC123xyz9; other=secret"}""")]
+    [InlineData("""{"name":"Set-Cookie","value":"MoodleSession=AbC123xyz9; Path=/; HttpOnly"}""")]
+    [InlineData("""{"name":"Authorization","value":"Bearer AbC123xyz9"}""")]
+    [InlineData("""{"value":"MoodleSession=AbC123xyz9","name":"Cookie"}""")]
     public void ScrubRedactsSessionKeysCookiesAndAuthorizationHeaders(string text)
     {
         var scrubbed = MoodleDiagnostics.Scrub(text);
@@ -286,5 +292,157 @@ public sealed class BrowserHelpersTests
         Assert.Equal(expected: 5, actual: config.CourseId);
         Assert.Equal(expected: 21, actual: config.CourseContextId);
         Assert.Equal(expected: "en", actual: config.Language);
+    }
+
+    [Fact]
+    public void ScrubTraceArchiveRedactsSecretsInTextEntriesAndPreservesBinaryResources()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("moodletestgen-trace-");
+        try
+        {
+            var tracePath = Path.Combine(path1: tempDir.FullName, path2: "trace.zip");
+            var password = "S3cr3t!Password";
+            byte[] pngBytes = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01, 0x02, 0x03];
+            var networkContent = """
+                {"type":"resource-snapshot","snapshot":{"request":{"url":"https://moodle.example.edu/mod/quiz/edit.php?sesskey=SessKey987654","headers":[{"name":"Cookie","value":"MoodleSession=CookieVal123456; path=/"},{"name":"Authorization","value":"Bearer TokenSecret999"}],"postData":{"text":"password=S3cr3t!Password&logintoken=LoginTok888777"}},"response":{"headers":[{"name":"Set-Cookie","value":"MoodleSession=NewCookie654321; HttpOnly"}]}}}
+                """;
+            var resourceHtml = """<input type="hidden" name="sesskey" value="SessKey987654">""";
+
+            using (var stream = File.Create(tracePath))
+            {
+                using (var archive = new ZipArchive(stream, ZipArchiveMode.Create))
+                {
+                    WriteZipTextEntry(archive: archive, entryName: "trace.network", content: networkContent);
+                    WriteZipTextEntry(archive: archive, entryName: "resources/page-snapshot", content: resourceHtml);
+                    var pngEntry = archive.CreateEntry("resources/screenshot.png");
+                    using var pngStream = pngEntry.Open();
+                    pngStream.Write(pngBytes);
+                }
+            }
+
+            MoodleDiagnostics.ScrubTraceArchive(tracePath, extraSecrets: [password]);
+
+            using var scrubbedStream = File.OpenRead(tracePath);
+            using var scrubbedArchive = new ZipArchive(scrubbedStream, ZipArchiveMode.Read);
+            var scrubbedNetwork = ReadZipTextEntry(scrubbedArchive, "trace.network");
+            Assert.DoesNotContain(expectedSubstring: "CookieVal123456", actualString: scrubbedNetwork);
+            Assert.DoesNotContain(expectedSubstring: "NewCookie654321", actualString: scrubbedNetwork);
+            Assert.DoesNotContain(expectedSubstring: "SessKey987654", actualString: scrubbedNetwork);
+            Assert.DoesNotContain(expectedSubstring: "TokenSecret999", actualString: scrubbedNetwork);
+            Assert.DoesNotContain(expectedSubstring: "LoginTok888777", actualString: scrubbedNetwork);
+            Assert.DoesNotContain(expectedSubstring: password, actualString: scrubbedNetwork);
+            Assert.Contains(expectedSubstring: "REDACTED", actualString: scrubbedNetwork);
+
+            var scrubbedResource = ReadZipTextEntry(scrubbedArchive, "resources/page-snapshot");
+            Assert.DoesNotContain(expectedSubstring: "SessKey987654", actualString: scrubbedResource);
+            Assert.Contains(expectedSubstring: "REDACTED", actualString: scrubbedResource);
+
+            var scrubbedPngEntry = scrubbedArchive.GetEntry("resources/screenshot.png");
+            Assert.NotNull(scrubbedPngEntry);
+            using var actualPngStream = scrubbedPngEntry.Open();
+            using var actualPngBuffer = new MemoryStream();
+            actualPngStream.CopyTo(actualPngBuffer);
+            Assert.Equal(expected: pngBytes, actual: actualPngBuffer.ToArray());
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task WritePrivateFilePreservesExistingParentDirectoryPermissionsAndCreatesPrivateFile()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("moodletestgen-storage-");
+        try
+        {
+            const UnixFileMode ExistingMode =
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+                | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(tempDir.FullName, ExistingMode);
+            }
+            var statePath = Path.Combine(path1: tempDir.FullName, path2: "state.json");
+
+            await MoodleBrowserSession.WritePrivateFileAsync(path: statePath, content: """{"cookies":[]}""");
+
+            Assert.Equal(expected: """{"cookies":[]}""", actual: await File.ReadAllTextAsync(statePath));
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Equal(expected: ExistingMode, actual: File.GetUnixFileMode(tempDir.FullName));
+                var fileMode = File.GetUnixFileMode(statePath);
+                Assert.Equal(expected: UnixFileMode.UserRead | UnixFileMode.UserWrite, actual: fileMode);
+            }
+
+            var nestedDir = Path.Combine(path1: tempDir.FullName, path2: "nested-private");
+            var nestedPath = Path.Combine(path1: nestedDir, path2: "state.json");
+            await MoodleBrowserSession.WritePrivateFileAsync(path: nestedPath, content: "{}");
+            if (!OperatingSystem.IsWindows())
+            {
+                const UnixFileMode PrivateDirMode =
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+                Assert.Equal(expected: PrivateDirMode, actual: File.GetUnixFileMode(nestedDir));
+                Assert.Equal(expected: ExistingMode, actual: File.GetUnixFileMode(tempDir.FullName));
+            }
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExecuteStepAsyncDoesNotMaskOriginalErrorWhenDiagnosticsCaptureFails()
+    {
+        var originalError = new InvalidOperationException("Moodle page timed out");
+        var moodleMayBeChanged = false;
+        Task<int> FailingAction() => Task.FromException<int>(originalError);
+        Task<string> FailingDiagnostics(MoodleApplyStep failedStep, Exception cause)
+        {
+            return Task.FromException<string>(new UnauthorizedAccessException("Read-only filesystem"));
+        }
+        bool GetChanged() => moodleMayBeChanged;
+        void MarkMutating()
+        {
+            moodleMayBeChanged = true;
+        }
+        Task<int> RunStep()
+        {
+            return MoodleQuizApplier.ExecuteStepAsync(
+                step: MoodleApplyStep.CreateQuiz,
+                action: FailingAction,
+                writeDiagnosticsAsync: FailingDiagnostics,
+                getMoodleMayBeChanged: GetChanged,
+                markMutating: MarkMutating,
+                extraSecrets: [],
+                cancellationToken: CancellationToken.None);
+        }
+
+        var applyError = await Assert.ThrowsAsync<MoodleApplyException>(RunStep);
+
+        Assert.Same(expected: originalError, actual: applyError.InnerException);
+        Assert.Equal(expected: MoodleApplyStep.CreateQuiz, actual: applyError.Step);
+        Assert.True(applyError.MoodleMayBeChanged);
+        Assert.False(applyError.HasDiagnostics);
+        Assert.Equal(expected: "", actual: applyError.DiagnosticsDirectory);
+    }
+
+    private static void WriteZipTextEntry(ZipArchive archive, string entryName, string content)
+    {
+        var entry = archive.CreateEntry(entryName);
+        using var stream = entry.Open();
+        using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        writer.Write(content);
+    }
+
+    private static string ReadZipTextEntry(ZipArchive archive, string entryName)
+    {
+        var entry = archive.GetEntry(entryName);
+        Assert.NotNull(entry);
+        using var stream = entry.Open();
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return reader.ReadToEnd();
     }
 }
