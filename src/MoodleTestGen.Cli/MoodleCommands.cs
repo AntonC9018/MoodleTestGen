@@ -344,13 +344,13 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         };
     }
 
-    /// <summary>One session file per Moodle host (and non-default port), in the user's local application data.</summary>
+    /// <summary>One session file per Moodle scheme, host (and non-default port), in the user's local application data.</summary>
     public static string DefaultStorageStatePath(Uri baseUrl)
     {
         var root = ResolveUserDataRoot();
         var hostKey = baseUrl.IsDefaultPort
-            ? baseUrl.Host
-            : string.Create(CultureInfo.InvariantCulture, $"{baseUrl.Host}-{baseUrl.Port}");
+            ? $"{baseUrl.Scheme}-{baseUrl.Host}"
+            : string.Create(CultureInfo.InvariantCulture, $"{baseUrl.Scheme}-{baseUrl.Host}-{baseUrl.Port}");
         var sanitizedHost = SanitizeFileNameSegment(hostKey);
         var fileName = $"moodle-session-{sanitizedHost}.json";
         var directory = Path.Combine(path1: root, path2: "MoodleTestGen");

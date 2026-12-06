@@ -93,6 +93,33 @@ public sealed class ApplyPlannerTests
     }
 
     [Fact]
+    public void DuplicatesMatchIdNumberAndNameIgnoringCase()
+    {
+        var quiz = Fixtures.CreateQuiz(questionsPerSet: 2);
+        var questions = quiz.QuestionSets[0].Questions;
+        var moodle = new Fixtures();
+        var target = moodle.Category("Quiz");
+        var byIdNumber = moodle.Question(
+            target,
+            name: "different",
+            idNumber: questions[0].IdNumber.Value.Value.ToUpperInvariant());
+        var byName = moodle.Question(
+            target,
+            name: questions[1].Name.ToUpperInvariant());
+        var policy = Fixtures.Policy(category: ConflictResolution.CreateNew, duplicates: ConflictResolution.Skip);
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz, policy), moodle.Snapshot());
+
+        Assert.True(plan.IsReady);
+        Assert.Equal(expected: 0, actual: plan.ImportCount);
+        Assert.Equal(expected: 2, actual: plan.ReuseCount);
+        Assert.Equal(expected: byIdNumber, actual: plan.Questions[0].ExistingQuestion.ValueOrThrow);
+        Assert.Equal(expected: byName, actual: plan.Questions[1].ExistingQuestion.ValueOrThrow);
+        var duplicates = plan.Conflicts.Single(conflict => conflict.Kind == ConflictKind.DuplicateQuestions);
+        Assert.Equal(expected: 2, actual: duplicates.Items.Count);
+    }
+
+    [Fact]
     public void RerunWithSkipReusesEveryQuestionAndImportsNothing()
     {
         var quiz = Fixtures.CreateQuiz(questionsPerSet: 2);

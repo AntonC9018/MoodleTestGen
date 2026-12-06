@@ -145,13 +145,13 @@ public static class ApplyPlanner
                 Debug.Assert(planned.Question.IdNumber.HasValue, "Built quiz questions always have an idnumber.");
                 var category = planned.Category.Value;
                 var idNumber = planned.Question.IdNumber.Value.Value;
-                if (!seenInPlan.Add((category.ToLowerInvariant(), idNumber)))
+                if (!seenInPlan.Add((category.ToLowerInvariant(), idNumber.ToLowerInvariant())))
                 {
                     continue;
                 }
                 if (!categoryIdOwners.TryGetValue(category, out var idOwners))
                 {
-                    idOwners = new Dictionary<string, Language>(StringComparer.Ordinal);
+                    idOwners = new Dictionary<string, Language>(StringComparer.OrdinalIgnoreCase);
                     categoryIdOwners[category] = idOwners;
                 }
                 if (idOwners.TryGetValue(idNumber, out var firstIdLanguage))
@@ -314,7 +314,7 @@ public static class ApplyPlanner
                 return false;
             }
             var existingIdNumber = existing.IdNumber.Value.Value;
-            if (!string.Equals(existingIdNumber, idNumber, StringComparison.Ordinal))
+            if (!string.Equals(existingIdNumber, idNumber, StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
@@ -324,7 +324,8 @@ public static class ApplyPlanner
         {
             return byIdNumber;
         }
-        var byName = candidates.FirstOrDefault(existing => string.Equals(existing.Name, question.Name, StringComparison.Ordinal));
+        var byName = candidates.FirstOrDefault(
+            existing => string.Equals(existing.Name, question.Name, StringComparison.OrdinalIgnoreCase));
         return byName;
     }
 

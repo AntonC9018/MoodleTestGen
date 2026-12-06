@@ -95,12 +95,23 @@ public sealed class MoodleCliTests
     }
 
     [Fact]
-    public void DefaultStorageStateIsPerHost()
+    public void DefaultStorageStateIsPerSchemeAndHost()
     {
         var path = MoodleCommands.DefaultStorageStatePath(new Uri("https://moodle.example.edu/sub/"));
 
         Assert.True(Path.IsPathRooted(path));
-        Assert.EndsWith(expectedEndString: "moodle-session-moodle.example.edu.json", actualString: path);
+        Assert.EndsWith(expectedEndString: "moodle-session-https-moodle.example.edu.json", actualString: path);
+    }
+
+    [Fact]
+    public void DefaultStorageStateSeparatesHttpAndHttpsOnDefaultPorts()
+    {
+        var httpPath = MoodleCommands.DefaultStorageStatePath(new Uri("http://moodle.example.edu/"));
+        var httpsPath = MoodleCommands.DefaultStorageStatePath(new Uri("https://moodle.example.edu/"));
+
+        Assert.EndsWith(expectedEndString: "moodle-session-http-moodle.example.edu.json", actualString: httpPath);
+        Assert.EndsWith(expectedEndString: "moodle-session-https-moodle.example.edu.json", actualString: httpsPath);
+        Assert.NotEqual(expected: httpPath, actual: httpsPath);
     }
 
     [Fact]
@@ -110,11 +121,12 @@ public sealed class MoodleCliTests
         var second = MoodleCommands.DefaultStorageStatePath(new Uri("http://localhost:8401/"));
         var ipv6 = MoodleCommands.DefaultStorageStatePath(new Uri("http://[::1]:8405/"));
 
-        Assert.EndsWith(expectedEndString: "moodle-session-localhost-8405.json", actualString: first);
-        Assert.EndsWith(expectedEndString: "moodle-session-localhost-8401.json", actualString: second);
+        Assert.EndsWith(expectedEndString: "moodle-session-http-localhost-8405.json", actualString: first);
+        Assert.EndsWith(expectedEndString: "moodle-session-http-localhost-8401.json", actualString: second);
         Assert.NotEqual(expected: first, actual: second);
         var ipv6FileName = Path.GetFileName(ipv6);
         Assert.DoesNotContain(expectedSubstring: ":", actualString: ipv6FileName);
+        Assert.StartsWith(expectedStartString: "moodle-session-http-", actualString: ipv6FileName);
         Assert.EndsWith(expectedEndString: "-8405.json", actualString: ipv6FileName);
     }
 
