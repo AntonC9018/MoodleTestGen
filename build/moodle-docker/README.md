@@ -12,9 +12,9 @@ Throwaway Moodle sites for the `MoodleTestGen.Moodle.IntegrationTests`, built on
 Requires Docker with Compose, git and curl. Run one version at a time: each site is heavy.
 
 ```sh
-eval "$(build/moodle-docker/up.sh 4.5)"   # 4.5 is the default
+env_vars="$(build/moodle-docker/up.sh 4.5)" && eval "$env_vars"   # 4.5 is the default
 dotnet test tests/MoodleTestGen.Moodle.IntegrationTests -c Release
-build/moodle-docker/down.sh 4.5           # always stop the site afterwards
+build/moodle-docker/down.sh 4.5   # always stop the site afterwards, even after a failed setup
 ```
 
 `up.sh` clones moodle-docker and a shallow Moodle checkout into `.work/` (override with

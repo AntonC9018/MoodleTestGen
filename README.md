@@ -63,8 +63,9 @@ dotnet run -- moodle apply arithmetic --course 2 --language en
 A read-only preflight runs first and prints the Apply Plan. Existing categories, duplicate
 questions and quizzes with the same title are conflicts that block the apply until resolved with
 `--on-existing-category`, `--on-duplicate-questions` or `--on-existing-quiz`. `--dry-run` stops
-after the plan. If a step fails, the command stops, writes a Diagnostics Bundle to
-`.moodle-artifacts/` and asks you to re-run; it never retries a change automatically.
+after the plan. If a step fails after the browser session opens, the command stops, writes a
+Diagnostics Bundle to `.moodle-artifacts/` and asks you to re-run (if Chromium fails to start, no
+diagnostics bundle is created); it never retries a change automatically.
 
 Configure `Moodle:BaseUrl`, `Moodle:Username` and `Moodle:CourseId`. Supply the password through
 user secrets or `MOODLETESTGEN__Moodle__Password`, never on the command line, or sign in by hand

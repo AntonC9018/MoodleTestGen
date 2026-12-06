@@ -8,6 +8,9 @@ MOODLE_REPO="https://github.com/moodle/moodle.git"
 
 HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK_DIR="${MOODLETESTGEN_HARNESS_WORK_DIR:-$HARNESS_DIR/.work}"
+if [[ "$WORK_DIR" != /* ]]; then
+    WORK_DIR="$PWD/$WORK_DIR"
+fi
 
 # Local-only credentials for the throwaway test site. They never leave this machine.
 ADMIN_USERNAME="admin"
