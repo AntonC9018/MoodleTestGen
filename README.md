@@ -50,6 +50,30 @@ accepts a `TimeSpan` such as `01:30:00`. Add `--pdf` to convert generated DOCX f
 Microsoft Word on Windows when available, or LibreOffice (`soffice`) otherwise. Node.js must be
 available on `PATH` for DOCX rendering.
 
+## Apply to Moodle
+
+`moodle apply` imports a quiz's questions into a Moodle course and creates a new Moodle Quiz,
+driving Chromium through Playwright (Moodle 4.1 to 4.5):
+
+```sh
+dotnet run -- moodle apply arithmetic --course 2 --language en --dry-run
+dotnet run -- moodle apply arithmetic --course 2 --language en
+```
+
+A read-only preflight runs first and prints the Apply Plan. Existing categories, duplicate
+questions and quizzes with the same title are conflicts that block the apply until resolved with
+`--on-existing-category`, `--on-duplicate-questions` or `--on-existing-quiz`. `--dry-run` stops
+after the plan. If a step fails after the browser session opens, the command stops, writes a
+Diagnostics Bundle to `.moodle-artifacts/` and asks you to re-run (if Chromium fails to start, no
+diagnostics bundle is created); it never retries a change automatically.
+
+Configure `Moodle:BaseUrl`, `Moodle:Username` and `Moodle:CourseId`. Supply the password through
+user secrets or `MOODLETESTGEN__Moodle__Password`, never on the command line, or sign in by hand
+with `--headed`. The signed-in session is saved per host (`Moodle:StorageStatePath` overrides the
+location) and reused. On NixOS, set `Moodle:BrowserExecutablePath` to a system Chromium.
+See `samples/MoodleTestGen.Sample/README.md` for every option and
+`build/moodle-docker/README.md` for the local test sites.
+
 Runtime settings load from `appsettings.json`, `appsettings.Local.json`, user secrets, environment
 variables prefixed with `MOODLETESTGEN__`, and command-line flags.
 

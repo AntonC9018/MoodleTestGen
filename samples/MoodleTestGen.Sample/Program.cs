@@ -1,10 +1,22 @@
 using Anton.Utilities.RichText;
 using MoodleTestGen;
 using MoodleTestGen.Cli;
+using MoodleTestGen.Moodle;
 using static Anton.Utilities.RichText.RichTextFactory;
 
 var app = MoodleTestGenApp.CreateBuilder(args);
-app.AddQuiz("arithmetic", quiz =>
+
+// Settings that `moodle apply` gives the new Moodle Quiz; --duration overrides the time limit.
+var moodleSettings = new MoodleQuizSettings
+{
+    TimeLimit = new QuizTimeLimit(TimeSpan.FromMinutes(30)),
+    Attempts = QuizAttemptLimit.Single,
+    ShuffleQuestions = true,
+};
+app.AddQuiz("arithmetic", configure: ConfigureArithmetic, moodleSettings: moodleSettings);
+return await app.RunAsync();
+
+static void ConfigureArithmetic(QuizBuilder quiz)
 {
     quiz.Languages(Language.En, Language.Ro);
     quiz.XmlOptions(options =>
@@ -50,5 +62,4 @@ app.AddQuiz("arithmetic", quiz =>
             });
         });
     });
-});
-return await app.RunAsync();
+}

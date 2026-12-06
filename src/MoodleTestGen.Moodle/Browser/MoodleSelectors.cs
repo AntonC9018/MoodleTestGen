@@ -1,0 +1,301 @@
+namespace MoodleTestGen.Moodle.Browser;
+
+/// <summary>
+/// Every CSS selector and page script the automation uses, in one place.
+/// Rules: prefer ids and <c>data-*</c> attributes, then form <c>name</c> attributes and structural
+/// classes, then ARIA roles without names. Never match visible (localized) text.
+/// Each group names the <c>moodle/moodle</c> source that renders the markup.
+/// </summary>
+internal static class MoodleSelectors
+{
+    /// <summary>lib/javascript-static.js and lib/amd/src/pending.js.</summary>
+    internal static class Page
+    {
+        public const string IsIdleScript = "() => !window.M?.util?.pending_js || window.M.util.pending_js.length === 0";
+
+        /// <summary>
+        /// Reads <c>M.cfg</c> without <c>sesskey</c>'s value, which must never be logged.
+        /// Moodle 4.3+ sets <c>M.cfg.userId</c>; 4.1 to 4.2 omit it and mark anonymous pages with
+        /// <c>body.notloggedin</c> (<c>lib/pagelib.php</c>).
+        /// </summary>
+        public const string ReadConfigScript = """
+            () => {
+                const cfg = window.M?.cfg;
+                const hasMoodleConfig = Boolean(cfg);
+                const hasConfigUserId = hasMoodleConfig && cfg.userId !== undefined && cfg.userId !== null;
+                const hasSesskey = Boolean(cfg?.sesskey);
+                const hasBody = Boolean(document.body);
+                const hasNotLoggedInClass = hasBody && document.body.classList.contains('notloggedin');
+                const isLoggedInBody = hasBody && !hasNotLoggedInClass;
+                const domUserId = isLoggedInBody
+                    ? (document.querySelector('#nav-notification-popover-container')?.getAttribute('data-userid')
+                        ?? document.querySelector('[data-userid]')?.getAttribute('data-userid'))
+                    : null;
+                const toPositiveInt = (value) => {
+                    const parsed = Number(value ?? 0);
+                    return Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
+                };
+                const userId = toPositiveInt(hasConfigUserId ? cfg.userId : domUserId);
+                return {
+                    hasMoodleConfig,
+                    hasConfigUserId,
+                    userId,
+                    hasSesskey,
+                    hasBody,
+                    hasNotLoggedInClass,
+                    courseId: toPositiveInt(cfg?.courseId),
+                    courseContextId: toPositiveInt(cfg?.courseContextId),
+                    language: String(cfg?.language ?? ''),
+                };
+            }
+            """;
+
+        /// <summary>
+        /// Checks that the current page is on <c>origin</c>, outside <c>/login/</c>, and signed in
+        /// under the same 4.1–4.2 and 4.3+ rules as <see cref="MoodlePageConfig.IsSignedIn"/>.
+        /// </summary>
+        public const string SignedInOnOriginScript = $$"""
+            (origin) => {
+                if (location.origin !== origin || location.pathname.includes('/login/')) {
+                    return false;
+                }
+                const config = ({{ReadConfigScript}})();
+                if (!config.hasMoodleConfig || !config.hasSesskey) {
+                    return false;
+                }
+                if (config.hasConfigUserId) {
+                    return config.userId > 0;
+                }
+                return config.hasBody && !config.hasNotLoggedInClass;
+            }
+            """;
+
+        public const string PendingJsScript = "() => Array.from(window.M?.util?.pending_js ?? [], String)";
+
+        /// <summary>The "Expand all" link of a moodleform with collapsible sections (lib/formslib.php).</summary>
+        public const string ExpandAll = "form.mform a.collapseexpand[aria-expanded=\"false\"]";
+
+        /// <summary>lib/outputrenderers.php, <c>fatal_error()</c>.</summary>
+        public const string FatalError = "[data-rel=\"fatalerror\"]";
+
+        /// <summary>
+        /// Moodle derives the body id from the script path (<c>moodle_page::initialise_default_pagetype</c>),
+        /// which identifies the page independently of the theme and language.
+        /// </summary>
+        public static string Body(string pageId) => $"body#{pageId}";
+    }
+
+    /// <summary>Body ids of the pages the automation visits.</summary>
+    internal static class PageIds
+    {
+        public const string Login = "page-login-index";
+        public const string Categories = "page-question-bank-managecategories-category";
+        public const string QuestionBank = "page-question-edit";
+        public const string Import = "page-question-bank-importquestions-import";
+        public const string QuizIndex = "page-mod-quiz-index";
+        public const string QuizForm = "page-mod-quiz-mod";
+        public const string QuizView = "page-mod-quiz-view";
+        public const string QuizEdit = "page-mod-quiz-edit";
+    }
+
+    /// <summary>lib/templates/loginform.mustache.</summary>
+    internal static class Login
+    {
+        public const string Path = "/login/index.php";
+        public const string Username = "input#username[name=\"username\"]";
+        public const string Password = "input#password[name=\"password\"]";
+        public const string Submit = "#loginbtn";
+        public const string ErrorMessage = "#loginerrormessage";
+        public const string Captcha = ".login-form-recaptcha";
+    }
+
+    /// <summary>mod/quiz/index.php: one row per quiz in the course.</summary>
+    internal static class QuizIndex
+    {
+        public const string QuizLinks =
+            "#region-main table a[href^=\"view.php?id=\"], #region-main table a[href*=\"/mod/quiz/view.php?id=\"]";
+
+        public const string ReadLinksScript = """
+            (links) => links.flatMap(link => {
+                const url = new URL(link.href, document.baseURI);
+                if (!url.pathname.endsWith('/mod/quiz/view.php')) {
+                    return [];
+                }
+                const id = Number(url.searchParams.get('id'));
+                if (!Number.isInteger(id) || id <= 0) {
+                    return [];
+                }
+                return [{
+                    cmid: id,
+                    title: link.textContent.replace(/\s+/g, ' ').trim(),
+                }];
+            })
+            """;
+    }
+
+    /// <summary>question/bank/managecategories/category.php and its templates.</summary>
+    internal static class Categories
+    {
+            /// <summary>Moodle 4.5 reactive category manager: one list per context (templates/categorylist.mustache).</summary>
+        public const string ReactiveCategoryLists = "ul.qbank_managecategories-categorylist[data-contextid]";
+
+        public const string ReactiveItems = "li.qbank_managecategories-item[data-categoryid][data-contextid]";
+
+        /// <summary>Moodle 4.1 to 4.4 static list (templates/listitem.mustache).</summary>
+        public const string ClassicItemLinks = "li > b > a[href*=\"cat=\"]";
+
+        /// <summary>
+        /// Reads the 4.1 to 4.4 nested list: each item's link carries <c>cat=id,ctx</c>, and its text is
+        /// the name followed by an optional idnumber badge and a mandatory <c>" (count)"</c>. Internal
+        /// spaces inside the category name are preserved; trimming and stripping the trailing count happen
+        /// in <see cref="Pages.QuestionCategoryPage.NormalizeClassicCategoryName"/>.
+        /// </summary>
+        public const string ReadClassicScript = """
+            (links) => links.map(link => {
+                const clone = link.cloneNode(true);
+                clone.querySelectorAll('.badge, .accesshide').forEach(element => element.remove());
+                const name = clone.textContent ?? '';
+                const cat = new URL(link.href, document.baseURI).searchParams.get('cat');
+                const item = link.closest('li');
+                const parentItem = item.parentElement.closest('li');
+                const parentLink = parentItem?.querySelector(':scope > b > a[href*="cat="]');
+                const parentCat = parentLink
+                    ? new URL(parentLink.href, document.baseURI).searchParams.get('cat')
+                    : '';
+                return { cat, name, parentCat };
+            })
+            """;
+
+        /// <summary>Reads the 4.5 reactive list (templates/category.mustache data attributes).</summary>
+        public const string ReadReactiveScript = """
+            (items) => items.map(item => ({
+                cat: `${item.dataset.categoryid},${item.dataset.contextid}`,
+                name: item.dataset.categoryname,
+                parentCat: `${item.dataset.parent},${item.dataset.contextid}`,
+            }))
+            """;
+    }
+
+    /// <summary>question/edit.php and question/classes/local/bank/*_column.php.</summary>
+    internal static class QuestionBank
+    {
+        public const string Table = "table#categoryquestions";
+        public const string Pagination = "#questionscontainer .pagination, .categoryquestionscontainer .pagination";
+
+        /// <summary>
+        /// Reads every row: id from <c>checkq{id}</c>, name from the in-place editable value or label,
+        /// idnumber from the non-tag badge next to it (question_name_idnumber_tags_column.php), and
+        /// hidden status from the row's <c>dimmed_text</c> class (question/classes/local/bank/view.php).
+        /// Signals <c>missingNameColumn: true</c> if any question row lacks the <c>qnameidnumbertags</c> cell.
+        /// </summary>
+        public const string ReadRowsScript = """
+            (rows) => {
+                let missingNameColumn = false;
+                const questions = [];
+                for (const row of rows) {
+                    const checkbox = row.querySelector('input[type="checkbox"][id^="checkq"]');
+                    if (!checkbox) {
+                        continue;
+                    }
+                    const id = Number(checkbox.id.substring('checkq'.length));
+                    const cell = row.querySelector('td.qnameidnumbertags, th.qnameidnumbertags');
+                    if (!cell) {
+                        missingNameColumn = true;
+                        continue;
+                    }
+                    const editable = cell.querySelector('[data-inplaceeditable][data-value]');
+                    let name = editable?.dataset.value;
+                    if (name === undefined) {
+                        const label = cell.querySelector(`label[for="checkq${id}"], .questionname`)?.cloneNode(true);
+                        label?.querySelectorAll('.accesshide, .badge').forEach(element => element.remove());
+                        name = (label?.textContent ?? '').replace(/\s+/g, ' ').trim();
+                    }
+                    const badge = Array.from(cell.querySelectorAll('span.badge'))
+                        .find(element => !element.closest('.tag_list'));
+                    const idNumber = badge ? badge.textContent.trim() : '';
+                    const isHidden = row.classList.contains('dimmed_text');
+                    questions.push({ id, name, idNumber, isHidden });
+                }
+                return { missingNameColumn, rows: questions };
+            }
+            """;
+    }
+
+    /// <summary>question/bank/importquestions/import.php, lib/form/filepicker.php, repository/filepicker.js.</summary>
+    internal static class Import
+    {
+        public const string FormatXml = "input#id_format_xml[name=\"format\"][value=\"xml\"]";
+        public const string Category = "select#id_category[name=\"category\"]";
+        public const string CategoryFromFile = "input#id_catfromfile[name=\"catfromfile\"]";
+        public const string ContextFromFile = "input#id_contextfromfile[name=\"contextfromfile\"]";
+        public const string MatchGrades = "select#id_matchgrades[name=\"matchgrades\"]";
+        public const string StopOnError = "select#id_stoponerror[name=\"stoponerror\"]";
+        public const string ChooseFile = "input.fp-btn-choose[name=\"newfilechoose\"]";
+        public const string FilePickerDialog = ".file-picker.fp-generallayout";
+        public const string UploadForm = ".fp-upload-form";
+        public const string UploadRepository = ".fp-repo-area .fp-repo:has(img.fp-repo-icon[src*=\"repository_upload\"])";
+        public const string UploadInput = ".fp-upload-form input[type=\"file\"][name=\"repo_upload_file\"]";
+        public const string UploadButton = ".fp-upload-form button.fp-upload-btn";
+        public const string ChosenFileName = ".filepicker-filename";
+        public const string Submit = "input#id_submitbutton[name=\"submitbutton\"]";
+        public const string SuccessContinue = ".continuebutton form[action*=\"/question/edit.php\"]";
+        public const string Errors = "div.alert.alert-danger, " + Page.FatalError;
+        public const string FormValidationErrors = ".invalid-feedback:not(:empty), .form-control-feedback:not(:empty)";
+    }
+
+    /// <summary>course/modedit.php with mod/quiz/mod_form.php.</summary>
+    internal static class QuizForm
+    {
+        public const string Name = "input#id_name[name=\"name\"]";
+        public const string TimeLimitEnabled = "input#id_timelimit_enabled";
+        public const string TimeLimitNumber = "input#id_timelimit_number";
+        public const string TimeLimitUnit = "select#id_timelimit_timeunit";
+        public const string Attempts = "select#id_attempts";
+        public const string GradeMethod = "select#id_grademethod";
+        public const string ShuffleAnswers = "select#id_shuffleanswers";
+        public const string Visible = "select#id_visible[name=\"visible\"]";
+        public const string SaveAndDisplay = "input#id_submitbutton[name=\"submitbutton\"]";
+        public const string ValidationErrors = ".invalid-feedback:not(:empty)";
+
+        /// <summary>The date_time_selector element (lib/form/datetimeselector.php) for a field.</summary>
+        public static string DateEnabled(string field) => $"input#id_{field}_enabled";
+
+        public static string DatePart(string field, string part) => $"select#id_{field}_{part}";
+
+        /// <summary>One checkbox of the review options matrix, e.g. <c>id_marksclosed</c>.</summary>
+        public static string ReviewOption(string item, string time) => $"input[type=\"checkbox\"]#id_{item}{time}";
+    }
+
+    /// <summary>mod/quiz/edit.php with mod/quiz/classes/output/edit_renderer.php.</summary>
+    internal static class QuizEdit
+    {
+        /// <summary>The "Add" toggle of the action menu at the end of the quiz; absent once attempts exist.</summary>
+        public const string AddMenu = ".last-add-menu span.add-menu";
+
+        public const string AddFromBank = ".last-add-menu a.add-menu[data-action=\"questionbank\"]";
+        public const string AddRandom = ".last-add-menu a.add-menu[data-action=\"addarandomquestion\"]";
+        public const string Slots = "li.activity.slot[id^=\"slot-\"]";
+        public const string RandomSlots = "li.activity.slot.qtype_random[id^=\"slot-\"]";
+        public const string ShuffleQuestions = "input[type=\"checkbox\"][data-action=\"shuffle_questions\"]";
+        public const string MaximumGrade = "form.quizsavegradesform input#inputmaxgrade[name=\"maxgrade\"]";
+        public const string SaveMaximumGrade = "form.quizsavegradesform input[type=\"submit\"][name=\"savechanges\"]";
+
+        /// <summary>mod/quiz/amd/src/modal_quiz_question_bank.js.</summary>
+        public const string BankModalTable = ".modal.show form#questionsubmit table#categoryquestions";
+        public const string BankModalAdd = ".modal.show form#questionsubmit input[type=\"submit\"][name=\"add\"]";
+
+        public static string BankModalCheckbox(int questionId) => $".modal.show input#checkq{questionId}[type=\"checkbox\"]";
+
+        /// <summary>
+        /// mod/quiz/amd/src/modal_add_random_question.js: 4.3+ uses a <c>core/datafilter</c> form with
+        /// <c>#menurandomcount</c>; 4.1 to 4.2 use the classic addrandomform.php fields.
+        /// </summary>
+        public const string RandomForm = ".modal.show #add_random_question_form, .modal.show form.mform";
+        public const string RandomFilterCondition = ".modal.show [data-filtercondition]";
+        public const string RandomCountDataFilter = ".modal.show select#menurandomcount";
+        public const string RandomSubmitDataFilter = ".modal.show input[type=\"submit\"][name=\"addrandom\"]";
+        public const string RandomCategoryClassic = ".modal.show select#id_category[name=\"category\"]";
+        public const string RandomCountClassic = ".modal.show select#id_numbertoadd";
+        public const string RandomSubmitClassic = ".modal.show input[type=\"submit\"][name=\"existingcategory\"]";
+    }
+}

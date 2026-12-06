@@ -1,0 +1,585 @@
+using System.Diagnostics;
+using System.Globalization;
+using MoodleTestGen.Moodle.Browser;
+using MoodleTestGen.Moodle.Browser.Pages;
+
+namespace MoodleTestGen.Moodle;
+
+/// <summary>What <see cref="MoodleQuizApplier.ApplyAsync"/> created.</summary>
+public sealed record MoodleApplyResult(
+    MoodleCourseModuleId QuizId,
+    Uri QuizUrl,
+    string QuizTitle,
+    int ImportedQuestions,
+    int ReusedQuestions,
+    int QuizSlots);
+
+/// <summary>
+/// Applies a Quiz to a live Moodle course through the browser: <see cref="PlanAsync"/> only reads
+/// (preflight), <see cref="ApplyAsync"/> imports questions and creates a new Moodle Quiz. Any failure
+/// stops immediately with a <see cref="MoodleApplyException"/> and a diagnostics bundle.
+/// </summary>
+public sealed class MoodleQuizApplier : IAsyncDisposable
+{
+    private readonly MoodleBrowserSession _session;
+    private readonly SemaphoreSlim _operationGate = new(initialCount: 1, maxCount: 1);
+    private bool _moodleMayBeChanged;
+    private bool _disposed;
+
+    private MoodleQuizApplier(MoodleBrowserSession session)
+    {
+        _session = session;
+    }
+
+    /// <summary>For integration tests that inspect Moodle after an apply.</summary>
+    internal MoodleBrowserSession Session => _session;
+
+    /// <summary>Starts the browser and signs in (stored session, password, or interactive sign-in).</summary>
+    public static async Task<MoodleQuizApplier> ConnectAsync(
+        MoodleConnectionOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        // The applier owns the session from here on and disposes it, also when sign-in fails.
+#pragma warning disable CA2000
+        var session = await OpenSessionAsync(options, cancellationToken);
+#pragma warning restore CA2000
+        var applier = new MoodleQuizApplier(session);
+        try
+        {
+            var login = new LoginPage(session);
+            await applier.RunStepAsync(
+                MoodleApplyStep.Connect,
+                () => login.EnsureSignedInAsync(cancellationToken),
+                cancellationToken);
+            await applier.RunStepAsync(MoodleApplyStep.Connect, session.StartTracingAsync, cancellationToken);
+            return applier;
+        }
+        catch
+        {
+            await applier.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>Starts the browser; no page exists yet to capture diagnostics from.</summary>
+    private static async Task<MoodleBrowserSession> OpenSessionAsync(
+        MoodleConnectionOptions options,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await MoodleBrowserSession.OpenAsync(options, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            IReadOnlyList<string> extraSecrets = options.Password.Length > 0 ? [options.Password] : [];
+            throw new MoodleApplyException(
+                step: MoodleApplyStep.Connect,
+                moodleMayBeChanged: false,
+                diagnosticsDirectory: "",
+                innerException: exception,
+                extraSecrets: extraSecrets);
+        }
+    }
+
+    /// <summary>Reads the course without changing it and plans the apply. This is all <c>--dry-run</c> does.</summary>
+    public Task<ApplyPlan> PlanAsync(
+        MoodleApplyRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return RunExclusiveAsync(
+            gate: _operationGate,
+            operation: async () =>
+            {
+                var snapshot = await ReadSnapshotAsync(request, cancellationToken);
+                return ApplyPlanner.Plan(request, snapshot);
+            });
+    }
+
+    public Task<MoodleApplyResult> ApplyAsync(
+        ApplyPlan plan,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        return RunExclusiveAsync(
+            gate: _operationGate,
+            operation: () => ApplyCoreAsync(plan, cancellationToken));
+    }
+
+    private async Task<MoodleApplyResult> ApplyCoreAsync(
+        ApplyPlan plan,
+        CancellationToken cancellationToken)
+    {
+        ValidateAndClaimPlanForApply(plan, cancellationToken);
+        var request = plan.Request;
+        var resolved = await ImportAndResolveAsync(plan, cancellationToken);
+        var createdQuiz = await RunStepAsync(
+            MoodleApplyStep.CreateQuiz,
+            () => new QuizSettingsPage(_session).CreateAsync(
+                course: request.CourseId,
+                section: request.Section,
+                title: plan.QuizTitle,
+                settings: request.Settings),
+            cancellationToken);
+        var quizId = createdQuiz.Id;
+        await RunStepAsync(
+            MoodleApplyStep.AddQuestions,
+            () => AddQuestionsAsync(plan, quizId, resolved, cancellationToken),
+            cancellationToken);
+        await RunStepAsync(
+            MoodleApplyStep.ConfigureQuiz,
+            () => ConfigureAsync(request.Settings, quizId, cancellationToken),
+            cancellationToken);
+        var slots = await RunStepAsync(
+            MoodleApplyStep.VerifyQuiz,
+            () => VerifyQuizAsync(plan, quizId),
+            cancellationToken);
+        if (createdQuiz.NeedsVisibilityRestore)
+        {
+            await RunStepAsync(
+                MoodleApplyStep.PublishQuiz,
+                () => new QuizSettingsPage(_session).SetVisibilityAsync(quizId, createdQuiz.VisibilityToRestore),
+                cancellationToken);
+        }
+        await RunStepAsync(
+            MoodleApplyStep.VerifyQuiz,
+            () => _session.SaveStorageStateAsync(cancellationToken),
+            cancellationToken);
+        var quizPath = string.Create(CultureInfo.InvariantCulture, $"mod/quiz/view.php?id={quizId.Value}");
+        var quizUrl = new Uri(_session.Options.BaseUrl, quizPath);
+        return new MoodleApplyResult(
+            QuizId: quizId,
+            QuizUrl: quizUrl,
+            QuizTitle: plan.QuizTitle,
+            ImportedQuestions: plan.ImportCount,
+            ReusedQuestions: plan.ReuseCount,
+            QuizSlots: slots);
+    }
+
+    internal static void ValidateAndClaimPlanForApply(ApplyPlan plan, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (!plan.IsReady)
+        {
+            throw new InvalidOperationException("Cannot apply a plan that has blockers.");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!plan.TryClaimForApply())
+        {
+            throw new InvalidOperationException(
+                "This ApplyPlan has already been applied. Create a new plan with PlanAsync before applying again.");
+        }
+    }
+
+    internal static async Task<T> RunExclusiveAsync<T>(SemaphoreSlim gate, Func<Task<T>> operation)
+    {
+        if (!await gate.WaitAsync(millisecondsTimeout: 0, CancellationToken.None))
+        {
+            throw new InvalidOperationException("Another operation is already in progress on this MoodleQuizApplier.");
+        }
+        try
+        {
+            return await operation();
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<ResolvedIds> ImportAndResolveAsync(ApplyPlan plan, CancellationToken cancellationToken)
+    {
+        if (plan.ImportCount == 0)
+        {
+            return await RunStepAsync(
+                MoodleApplyStep.ReadCategories,
+                () => Task.FromResult(ResolvedIds.FromSnapshot(plan)),
+                cancellationToken);
+        }
+        await RunStepAsync(
+            MoodleApplyStep.ImportQuestions,
+            () => ImportAsync(plan, cancellationToken),
+            cancellationToken);
+        return await RunStepAsync(
+            MoodleApplyStep.VerifyImport,
+            () => VerifyImportAsync(plan, cancellationToken),
+            cancellationToken);
+    }
+
+    private async Task<PreflightSnapshot> ReadSnapshotAsync(
+        MoodleApplyRequest request,
+        CancellationToken cancellationToken)
+    {
+        var categoryPage = new QuestionCategoryPage(_session);
+        var categories = await RunStepAsync(
+            MoodleApplyStep.ReadCategories,
+            () => categoryPage.ReadAsync(request.CourseId),
+            cancellationToken);
+        var targets = ApplyPlanner.Targets(request);
+        var questions = await RunStepAsync(
+            MoodleApplyStep.ReadQuestions,
+            () => ReadTargetQuestionsAsync(categories, targets, cancellationToken),
+            cancellationToken);
+        var quizzes = await RunStepAsync(
+            MoodleApplyStep.ReadQuizzes,
+            () => ReadQuizzesAsync(request.CourseId, targets.QuizTitle, cancellationToken),
+            cancellationToken);
+        return new PreflightSnapshot(
+            Course: categories.Course,
+            Categories: categories.Categories,
+            Questions: questions,
+            Quizzes: quizzes);
+    }
+
+    /// <summary>Only categories that the apply targets are read; questions elsewhere cannot conflict.</summary>
+    private async Task<IReadOnlyList<ExistingQuestion>> ReadTargetQuestionsAsync(
+        CourseCategories categories,
+        ApplyTargets targets,
+        CancellationToken cancellationToken)
+    {
+        var bank = new QuestionBankPage(_session);
+        var result = new List<ExistingQuestion>();
+        foreach (var category in categories.Categories.Where(category => targets.Contains(category.Path)))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var questions = await bank.ReadAsync(categories.Course.Id, category.Ref);
+            result.AddRange(questions);
+        }
+        return result;
+    }
+
+    /// <summary>Lists every quiz, and checks whether the ones with the planned title are locked.</summary>
+    private async Task<IReadOnlyList<ExistingQuiz>> ReadQuizzesAsync(
+        MoodleCourseId course,
+        string title,
+        CancellationToken cancellationToken)
+    {
+        var listed = await new QuizIndexPage(_session).ReadAsync(course);
+        var editPage = new QuizEditPage(_session);
+        var result = new List<ExistingQuiz>();
+        foreach (var (id, quizTitle) in listed)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var editability = QuizEditability.NotInspected;
+            if (ApplyPlanner.TitlesEqual(first: quizTitle, second: title))
+            {
+                var locked = await editPage.IsLockedByAttemptsAsync(id);
+                editability = locked ? QuizEditability.LockedByAttempts : QuizEditability.Editable;
+            }
+            result.Add(new ExistingQuiz(Id: id, Title: quizTitle, Editability: editability));
+        }
+        return result;
+    }
+
+    private async Task ImportAsync(ApplyPlan plan, CancellationToken cancellationToken)
+    {
+        var language = plan.Request.Language;
+        var xml = plan.CreateImportQuiz().ToMoodleXml(language);
+        var directory = Directory.CreateTempSubdirectory("moodletestgen-");
+        try
+        {
+            var fileName = $"moodletestgen-{language}.xml";
+            var path = Path.Combine(path1: directory.FullName, path2: fileName);
+            await File.WriteAllTextAsync(path: path, contents: xml, cancellationToken: cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            await new QuestionImportPage(_session).ImportAsync(plan.Request.CourseId, path, cancellationToken);
+        }
+        finally
+        {
+            TryDeleteDirectory(directory);
+        }
+    }
+
+    private static void TryDeleteDirectory(DirectoryInfo directory)
+    {
+        try
+        {
+            if (directory.Exists)
+            {
+                directory.Delete(recursive: true);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Re-reads the bank and maps every imported question by idnumber. A missing idnumber means
+    /// Moodle created a category elsewhere or stripped a duplicate idnumber.
+    /// </summary>
+    private async Task<ResolvedIds> VerifyImportAsync(ApplyPlan plan, CancellationToken cancellationToken)
+    {
+        var course = plan.Request.CourseId;
+        var categories = await new QuestionCategoryPage(_session).ReadAsync(course);
+        var neededCategories = plan.QuestionCategories();
+        var categoryRefs = ResolveTargetCategories(categories.Categories, neededCategories);
+        var bank = new QuestionBankPage(_session);
+        var importedIds = new Dictionary<string, MoodleQuestionId>(StringComparer.Ordinal);
+        var importedCategories = plan.Questions
+            .Where(question => question.IsImported)
+            .Select(question => question.Category.Value)
+            .Distinct(CategoryPaths.Comparer);
+        foreach (var path in importedCategories)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var categoryRef = categoryRefs[path];
+            var questions = await bank.ReadAsync(course, categoryRef);
+            foreach (var question in questions.Where(question => question.IdNumber.HasValue))
+            {
+                importedIds[question.IdNumber.Value.Value] = question.Id;
+            }
+        }
+        var questionIds = new List<MoodleQuestionId>();
+        foreach (var planned in plan.Questions)
+        {
+            if (!planned.IsImported)
+            {
+                questionIds.Add(planned.ExistingQuestion.ValueOrThrow);
+                continue;
+            }
+            Debug.Assert(planned.Question.IdNumber.HasValue, "Planned imported questions must have an idnumber.");
+            var idNumber = planned.Question.IdNumber.Value.Value;
+            if (!importedIds.TryGetValue(idNumber, out var id))
+            {
+                throw new MoodleAutomationException(MoodleProblem.ImportIncomplete, detail: idNumber);
+            }
+            questionIds.Add(id);
+        }
+        return new ResolvedIds(Categories: categoryRefs, Questions: questionIds);
+    }
+
+    internal static Dictionary<string, MoodleCategoryRef> ResolveTargetCategories(
+        IReadOnlyList<ExistingCategory> categories,
+        IEnumerable<FullCategoryPath> neededPaths)
+    {
+        var lookup = categories.ToLookup(
+            keySelector: category => category.Path.Value,
+            elementSelector: category => category.Ref,
+            comparer: CategoryPaths.Comparer);
+        var resolved = new Dictionary<string, MoodleCategoryRef>(CategoryPaths.Comparer);
+        foreach (var path in neededPaths)
+        {
+            if (resolved.ContainsKey(path.Value))
+            {
+                continue;
+            }
+            var matches = lookup[path.Value].ToArray();
+            if (matches.Length == 0)
+            {
+                throw new MoodleAutomationException(MoodleProblem.ImportIncomplete, detail: path.Value);
+            }
+            if (matches.Length > 1)
+            {
+                throw new MoodleAutomationException(MoodleProblem.AmbiguousCategory, detail: path.Value);
+            }
+            resolved[path.Value] = matches[0];
+        }
+        return resolved;
+    }
+
+    private async Task AddQuestionsAsync(
+        ApplyPlan plan,
+        MoodleCourseModuleId quiz,
+        ResolvedIds resolved,
+        CancellationToken cancellationToken)
+    {
+        var editPage = new QuizEditPage(_session);
+        var randomCount = plan.Request.Settings.RandomQuestionsPerCategory;
+        foreach (var category in plan.QuestionCategories())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var categoryRef = resolved.Categories[category.Value];
+            if (randomCount.HasValue)
+            {
+                await editPage.AddRandomAsync(quiz, categoryRef, randomCount.ValueOrThrow, cancellationToken);
+                continue;
+            }
+            var questionIds = plan.Questions
+                .Select((question, index) => (question.Category, Id: resolved.Questions[index]))
+                .Where(question => CategoryPaths.Equal(first: question.Category.Value, second: category.Value))
+                .Select(question => question.Id)
+                .ToArray();
+            await editPage.AddFromBankAsync(quiz, categoryRef, questionIds, cancellationToken);
+        }
+    }
+
+    private async Task ConfigureAsync(
+        MoodleQuizSettings settings,
+        MoodleCourseModuleId quiz,
+        CancellationToken cancellationToken)
+    {
+        var editPage = new QuizEditPage(_session);
+        cancellationToken.ThrowIfCancellationRequested();
+        await editPage.SetShuffleQuestionsAsync(quiz, shuffle: settings.ShuffleQuestions);
+        if (settings.MaximumGrade.HasValue)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await editPage.SetMaximumGradeAsync(quiz, settings.MaximumGrade.ValueOrThrow);
+        }
+    }
+
+    private async Task<int> VerifyQuizAsync(ApplyPlan plan, MoodleCourseModuleId quiz)
+    {
+        var slots = await new QuizEditPage(_session).CountSlotsAsync(quiz);
+        var expected = ExpectedSlots(plan);
+        if (slots != expected)
+        {
+            var detail = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Expected {expected.Total} ({expected.Random} random), found {slots.Total} ({slots.Random} random).");
+            throw new MoodleAutomationException(MoodleProblem.SlotCountMismatch, detail: detail);
+        }
+        return slots.Total;
+    }
+
+    internal static QuizSlotCounts ExpectedSlots(ApplyPlan plan)
+    {
+        var randomCount = plan.Request.Settings.RandomQuestionsPerCategory;
+        if (!randomCount.HasValue)
+        {
+            return new QuizSlotCounts(Total: plan.Questions.Count, Random: 0);
+        }
+        var randomSlots = plan.QuestionCategories().Count * randomCount.ValueOrThrow.Value;
+        return new QuizSlotCounts(Total: randomSlots, Random: randomSlots);
+    }
+
+    private async Task RunStepAsync(
+        MoodleApplyStep step,
+        Func<Task> action,
+        CancellationToken cancellationToken)
+    {
+        await RunStepAsync(
+            step,
+            async () =>
+            {
+                await action();
+                return true;
+            },
+            cancellationToken);
+    }
+
+    /// <summary>Runs one step; on failure writes diagnostics (best effort) and stops without retrying anything.</summary>
+    private Task<T> RunStepAsync<T>(
+        MoodleApplyStep step,
+        Func<Task<T>> action,
+        CancellationToken cancellationToken)
+    {
+        Task<string> WriteDiagnostics(MoodleApplyStep failedStep, Exception error)
+        {
+            return _session.Diagnostics.WriteBundleAsync(_session, failedStep, error);
+        }
+        void MarkMutating()
+        {
+            _moodleMayBeChanged = true;
+        }
+        return ExecuteStepAsync(
+            step: step,
+            action: action,
+            writeDiagnosticsAsync: WriteDiagnostics,
+            getMoodleMayBeChanged: () => _moodleMayBeChanged,
+            markMutating: MarkMutating,
+            extraSecrets: _session.ExtraSecrets,
+            cancellationToken: cancellationToken);
+    }
+
+    internal static async Task<T> ExecuteStepAsync<T>(
+        MoodleApplyStep step,
+        Func<Task<T>> action,
+        Func<MoodleApplyStep, Exception, Task<string>> writeDiagnosticsAsync,
+        Func<bool> getMoodleMayBeChanged,
+        Action markMutating,
+        IReadOnlyList<string> extraSecrets,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (MoodleApplySteps.IsMutating(step))
+            {
+                markMutating();
+            }
+            return await action();
+        }
+        catch (OperationCanceledException exception) when (getMoodleMayBeChanged())
+        {
+            var diagnostics = await TryWriteDiagnosticsAsync(writeDiagnosticsAsync, step, exception);
+            throw new MoodleApplyException(
+                step: step,
+                moodleMayBeChanged: true,
+                diagnosticsDirectory: diagnostics,
+                innerException: exception,
+                extraSecrets: extraSecrets);
+        }
+        catch (Exception exception) when (exception is not MoodleApplyException and not OperationCanceledException)
+        {
+            var diagnostics = await TryWriteDiagnosticsAsync(writeDiagnosticsAsync, step, exception);
+            throw new MoodleApplyException(
+                step: step,
+                moodleMayBeChanged: getMoodleMayBeChanged(),
+                diagnosticsDirectory: diagnostics,
+                innerException: exception,
+                extraSecrets: extraSecrets);
+        }
+    }
+
+    private static async Task<string> TryWriteDiagnosticsAsync(
+        Func<MoodleApplyStep, Exception, Task<string>> writeDiagnosticsAsync,
+        MoodleApplyStep step,
+        Exception cause)
+    {
+        try
+        {
+            return await writeDiagnosticsAsync(step, cause);
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
+        try
+        {
+            await _session.StopTracingAsync(path: "");
+        }
+        finally
+        {
+            try
+            {
+                await _session.DisposeAsync();
+            }
+            finally
+            {
+                _operationGate.Dispose();
+            }
+        }
+    }
+
+    /// <summary>Moodle ids for the plan: categories by path, and one question id per planned question.</summary>
+    private sealed record ResolvedIds(
+        IReadOnlyDictionary<string, MoodleCategoryRef> Categories,
+        IReadOnlyList<MoodleQuestionId> Questions)
+    {
+        /// <summary>Without an import, every planned question and category already exists.</summary>
+        public static ResolvedIds FromSnapshot(ApplyPlan plan)
+        {
+            Debug.Assert(plan.ImportCount == 0, "Imported questions get their ids from VerifyImport.");
+            var categories = ResolveTargetCategories(plan.Snapshot.Categories, plan.QuestionCategories());
+            var questions = plan.Questions
+                .Select(question => question.ExistingQuestion.ValueOrThrow)
+                .ToArray();
+            return new ResolvedIds(Categories: categories, Questions: questions);
+        }
+    }
+}
