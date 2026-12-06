@@ -261,6 +261,29 @@ public sealed class ApplyPlannerTests
     }
 
     [Fact]
+    public void DuplicateReuseOfSameExistingQuestionIsBlockedOnSkip()
+    {
+        var quiz = Fixtures.CreateQuiz(questionsPerSet: 2);
+        var questions = quiz.QuestionSets[0].Questions;
+        var moodle = new Fixtures();
+        var category = moodle.Category("Quiz");
+        var sharedId = moodle.Question(
+            category,
+            name: questions[1].Name,
+            idNumber: questions[0].IdNumber.Value.Value);
+        var policy = Fixtures.Policy(category: ConflictResolution.CreateNew, duplicates: ConflictResolution.Skip);
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz, policy), moodle.Snapshot());
+
+        Assert.False(plan.IsReady);
+        var blocker = Assert.Single(plan.Blockers);
+        Assert.Equal(expected: ApplyBlockerKind.DuplicateReusedQuestion, actual: blocker.Kind);
+        Assert.Contains(expectedSubstring: questions[0].Name, actualString: blocker.Message);
+        Assert.Contains(expectedSubstring: questions[1].Name, actualString: blocker.Message);
+        Assert.Contains(expectedSubstring: sharedId.Value.ToString(), actualString: blocker.Message);
+    }
+
+    [Fact]
     public void EscapedSlashesInCategoryPathsAreKeptInsideSegments()
     {
         var quiz = CreateQuizWithBaseCategory(baseCategory: "A//B", setName: "Set//1");

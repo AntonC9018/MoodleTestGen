@@ -284,7 +284,8 @@ public static class ApplyPlanner
         var existingById = snapshot.Questions.ToDictionary(
             keySelector: question => question.Id,
             elementSelector: question => question);
-        foreach (var planned in questions.Where(question => !question.IsImported))
+        var reused = questions.Where(question => !question.IsImported).ToArray();
+        foreach (var planned in reused)
         {
             var existing = existingById[planned.ExistingQuestion.ValueOrThrow];
             if (!existing.IsHidden)
@@ -294,6 +295,21 @@ public static class ApplyPlanner
             blockers.Add(new ApplyBlocker(
                 Kind: ApplyBlockerKind.HiddenQuestionCannotBeReused,
                 Message: $"Existing question {existing.Id.Value} '{existing.Name}' is hidden and cannot be reused in a quiz."));
+        }
+        foreach (var group in reused.GroupBy(planned => planned.ExistingQuestion.ValueOrThrow))
+        {
+            var matched = group.ToArray();
+            if (matched.Length <= 1)
+            {
+                continue;
+            }
+            var existing = existingById[group.Key];
+            var names = string.Join(
+                separator: ", ",
+                values: matched.Select(planned => $"'{planned.Question.Name}'"));
+            blockers.Add(new ApplyBlocker(
+                Kind: ApplyBlockerKind.DuplicateReusedQuestion,
+                Message: $"Multiple planned questions ({names}) match the same existing question {existing.Id.Value} '{existing.Name}'; Moodle cannot add the same question twice."));
         }
         if (questions.Count == 0)
         {
