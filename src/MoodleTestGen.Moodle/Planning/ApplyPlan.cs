@@ -42,7 +42,7 @@ public sealed record ApplyTargets(
         {
             return true;
         }
-        if (path.Value.StartsWith($"{basePath}/", StringComparison.OrdinalIgnoreCase))
+        if (CategoryPaths.IsDescendantOf(candidate: path.Value, ancestor: basePath))
         {
             return true;
         }
@@ -148,7 +148,7 @@ public sealed record ApplyPlan
     {
         return Questions
             .Select(question => question.Category)
-            .Distinct()
+            .DistinctBy(keySelector: path => path.Value, comparer: CategoryPaths.Comparer)
             .ToArray();
     }
 }
@@ -162,4 +162,81 @@ internal static class CategoryPaths
     public static readonly StringComparer Comparer = StringComparer.OrdinalIgnoreCase;
 
     public static bool Equal(string first, string second) => Comparer.Equals(first, second);
+
+    /// <summary>
+    /// Splits a Moodle category path on unescaped <c>/</c> separators, keeping escaped <c>//</c>
+    /// pairs inside each segment.
+    /// </summary>
+    public static IReadOnlyList<string> SplitSegments(string path)
+    {
+        var segments = new List<string>();
+        var segmentStart = 0;
+        var index = 0;
+        while (index < path.Length)
+        {
+            if (path[index] != '/')
+            {
+                index++;
+                continue;
+            }
+            if (index + 1 < path.Length && path[index + 1] == '/')
+            {
+                index += 2;
+                continue;
+            }
+            segments.Add(path[segmentStart..index]);
+            index++;
+            segmentStart = index;
+        }
+        segments.Add(path[segmentStart..]);
+        return segments;
+    }
+
+    /// <summary>
+    /// Returns the index of the last unescaped <c>/</c> separator, or <c>-1</c> when the path has a
+    /// single segment.
+    /// </summary>
+    public static int LastUnescapedSeparator(string path)
+    {
+        var lastSeparator = -1;
+        var index = 0;
+        while (index < path.Length)
+        {
+            if (path[index] != '/')
+            {
+                index++;
+                continue;
+            }
+            if (index + 1 < path.Length && path[index + 1] == '/')
+            {
+                index += 2;
+                continue;
+            }
+            lastSeparator = index;
+            index++;
+        }
+        return lastSeparator;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="candidate"/> is strictly below <paramref name="ancestor"/> in the
+    /// category hierarchy, respecting escaped <c>//</c> inside segment names.
+    /// </summary>
+    public static bool IsDescendantOf(string candidate, string ancestor)
+    {
+        var ancestorSegments = SplitSegments(ancestor);
+        var candidateSegments = SplitSegments(candidate);
+        if (candidateSegments.Count <= ancestorSegments.Count)
+        {
+            return false;
+        }
+        for (var i = 0; i < ancestorSegments.Count; i++)
+        {
+            if (!Equal(first: candidateSegments[i], second: ancestorSegments[i]))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 }

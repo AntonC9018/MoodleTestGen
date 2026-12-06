@@ -118,7 +118,7 @@ public static class ApplyPlanner
         BaseCategoryPath original,
         HashSet<string> existingPaths)
     {
-        var separator = original.Value.LastIndexOf('/');
+        var separator = CategoryPaths.LastUnescapedSeparator(original.Value);
         var parent = separator < 0 ? "" : original.Value[..(separator + 1)];
         var name = original.Value[(separator + 1)..];
         for (var copyNumber = 2; copyNumber <= MaximumCopyNumber; copyNumber++)
@@ -233,10 +233,10 @@ public static class ApplyPlanner
             .Select(question => question.Category);
         foreach (var category in importedCategories)
         {
-            var segments = category.Value.Split('/');
-            for (var length = 1; length <= segments.Length; length++)
+            var segments = CategoryPaths.SplitSegments(category.Value);
+            for (var length = 1; length <= segments.Count; length++)
             {
-                var path = string.Join('/', segments[..length]);
+                var path = string.Join(separator: "/", values: segments.Take(length));
                 if (existingPaths.Contains(path))
                 {
                     continue;

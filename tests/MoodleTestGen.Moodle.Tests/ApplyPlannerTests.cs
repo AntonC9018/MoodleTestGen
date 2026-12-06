@@ -261,6 +261,100 @@ public sealed class ApplyPlannerTests
     }
 
     [Fact]
+    public void EscapedSlashesInCategoryPathsAreKeptInsideSegments()
+    {
+        var quiz = CreateQuizWithBaseCategory(baseCategory: "A//B", setName: "Set//1");
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz), new Fixtures().Snapshot());
+
+        var created = plan.CategoriesToCreate
+            .Select(category => category.Path.Value)
+            .ToArray();
+        Assert.Equal(expected: ["A//B", "A//B/Set//1"], actual: created);
+    }
+
+    [Fact]
+    public void FreshBaseCategoryPreservesEscapedSlashesInSegmentName()
+    {
+        var quiz = CreateQuizWithBaseCategory(baseCategory: "Parent/A//B", setName: "Set1");
+        var moodle = new Fixtures();
+        moodle.Category("Parent/A//B");
+        var policy = Fixtures.Policy(category: ConflictResolution.CreateNew);
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz, policy), moodle.Snapshot());
+
+        Assert.True(plan.IsReady);
+        Assert.Equal(expected: "Parent/A//B (2)", actual: plan.BaseCategory.Value);
+    }
+
+    [Theory]
+    [InlineData("A", true)]
+    [InlineData("A/B", true)]
+    [InlineData("a/set1", true)]
+    [InlineData("A//B", false)]
+    [InlineData("A//B/Set1", false)]
+    public void ApplyTargetsContainsDoesNotTreatEscapedSlashAsChild(string candidatePath, bool expected)
+    {
+        var quiz = CreateQuizWithBaseCategory(baseCategory: "A", setName: "Set1");
+        var targets = ApplyPlanner.Targets(Fixtures.Request(quiz));
+        var candidate = new FullCategoryPath(candidatePath);
+
+        Assert.Equal(expected: expected, actual: targets.Contains(candidate));
+    }
+
+    [Fact]
+    public void QuestionCategoriesDeduplicatesCaseInsensitively()
+    {
+        var builder = new QuizBuilder();
+        builder.Languages(Language.En);
+        builder.XmlOptions(options =>
+        {
+            options.CategoryPathSelector = (_, set) => new FullCategoryPath(set.Name);
+        });
+        builder.QuestionSet("Quiz/Set1", questions =>
+        {
+            questions.Essay(question =>
+            {
+                question.Name("q1");
+                question.Question(text => text.Text("First."));
+            });
+        });
+        builder.QuestionSet("quiz/set1", questions =>
+        {
+            questions.Essay(question =>
+            {
+                question.Name("q2");
+                question.Question(text => text.Text("Second."));
+            });
+        });
+        var quiz = builder.Build("Exam");
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz), new Fixtures().Snapshot());
+
+        var categories = plan.QuestionCategories();
+        Assert.Single(categories);
+    }
+
+    private static Quiz CreateQuizWithBaseCategory(string baseCategory, string setName)
+    {
+        var builder = new QuizBuilder();
+        builder.Languages(Language.En);
+        builder.XmlOptions(options =>
+        {
+            options.BaseCategory = new BaseCategoryPath(baseCategory);
+            options.CategoryPathSelector = (basePath, set) => new FullCategoryPath($"{basePath.Value}/{set.Name}");
+        });
+        builder.QuestionSet(setName, questions =>
+        {
+            questions.Essay(question =>
+            {
+                question.Name("q1");
+                question.Question(text => text.Text("Explain."));
+            });
+        });
+        return builder.Build("Exam");
+    }
+
+    [Fact]
     public void ReportListsStatusConflictsAndResolutions()
     {
         var quiz = Fixtures.CreateQuiz();
