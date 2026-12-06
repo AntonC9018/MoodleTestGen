@@ -146,14 +146,15 @@ internal static class MoodleSelectors
 
         /// <summary>
         /// Reads the 4.1 to 4.4 nested list: each item's link carries <c>cat=id,ctx</c>, and its text is
-        /// the name followed by an optional idnumber badge and a mandatory <c>" (count)"</c>.
+        /// the name followed by an optional idnumber badge and a mandatory <c>" (count)"</c>. Internal
+        /// spaces inside the category name are preserved; trimming and stripping the trailing count happen
+        /// in <see cref="Pages.QuestionCategoryPage.NormalizeClassicCategoryName"/>.
         /// </summary>
         public const string ReadClassicScript = """
             (links) => links.map(link => {
                 const clone = link.cloneNode(true);
                 clone.querySelectorAll('.badge, .accesshide').forEach(element => element.remove());
-                const text = clone.textContent.replace(/\s+/g, ' ').trim();
-                const name = text.replace(/\s*\(\d+\)$/, '');
+                const name = clone.textContent ?? '';
                 const cat = new URL(link.href, document.baseURI).searchParams.get('cat');
                 const item = link.closest('li');
                 const parentItem = item.parentElement.closest('li');
@@ -185,28 +186,38 @@ internal static class MoodleSelectors
         /// Reads every row: id from <c>checkq{id}</c>, name from the in-place editable value or label,
         /// idnumber from the non-tag badge next to it (question_name_idnumber_tags_column.php), and
         /// hidden status from the row's <c>dimmed_text</c> class (question/classes/local/bank/view.php).
+        /// Signals <c>missingNameColumn: true</c> if any question row lacks the <c>qnameidnumbertags</c> cell.
         /// </summary>
         public const string ReadRowsScript = """
-            (rows) => rows.flatMap(row => {
-                const checkbox = row.querySelector('input[type="checkbox"][id^="checkq"]');
-                if (!checkbox) {
-                    return [];
+            (rows) => {
+                let missingNameColumn = false;
+                const questions = [];
+                for (const row of rows) {
+                    const checkbox = row.querySelector('input[type="checkbox"][id^="checkq"]');
+                    if (!checkbox) {
+                        continue;
+                    }
+                    const id = Number(checkbox.id.substring('checkq'.length));
+                    const cell = row.querySelector('td.qnameidnumbertags, th.qnameidnumbertags');
+                    if (!cell) {
+                        missingNameColumn = true;
+                        continue;
+                    }
+                    const editable = cell.querySelector('[data-inplaceeditable][data-value]');
+                    let name = editable?.dataset.value;
+                    if (name === undefined) {
+                        const label = cell.querySelector(`label[for="checkq${id}"], .questionname`)?.cloneNode(true);
+                        label?.querySelectorAll('.accesshide, .badge').forEach(element => element.remove());
+                        name = (label?.textContent ?? '').replace(/\s+/g, ' ').trim();
+                    }
+                    const badge = Array.from(cell.querySelectorAll('span.badge'))
+                        .find(element => !element.closest('.tag_list'));
+                    const idNumber = badge ? badge.textContent.trim() : '';
+                    const isHidden = row.classList.contains('dimmed_text');
+                    questions.push({ id, name, idNumber, isHidden });
                 }
-                const id = Number(checkbox.id.substring('checkq'.length));
-                const cell = row.querySelector('td.qnameidnumbertags') ?? row;
-                const editable = cell.querySelector('[data-inplaceeditable][data-value]');
-                let name = editable?.dataset.value;
-                if (name === undefined) {
-                    const label = cell.querySelector(`label[for="checkq${id}"], .questionname`)?.cloneNode(true);
-                    label?.querySelectorAll('.accesshide, .badge').forEach(element => element.remove());
-                    name = (label?.textContent ?? '').replace(/\s+/g, ' ').trim();
-                }
-                const badge = Array.from(cell.querySelectorAll('span.badge'))
-                    .find(element => !element.closest('.tag_list'));
-                const idNumber = badge ? badge.textContent.trim() : '';
-                const isHidden = row.classList.contains('dimmed_text');
-                return [{ id, name, idNumber, isHidden }];
-            })
+                return { missingNameColumn, rows: questions };
+            }
             """;
     }
 

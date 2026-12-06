@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Selectors = MoodleTestGen.Moodle.Browser.MoodleSelectors.Categories;
 
 namespace MoodleTestGen.Moodle.Browser.Pages;
@@ -16,7 +17,7 @@ internal sealed record CourseCategories(MoodleCourse Course, IReadOnlyList<Exist
 /// a reactive list with <c>data-*</c> attributes; 4.1 to 4.4 render nested links. The category
 /// <c>select</c>s elsewhere are not used because their labels are ambiguous.
 /// </summary>
-internal sealed class QuestionCategoryPage(MoodleBrowserSession session)
+internal sealed partial class QuestionCategoryPage(MoodleBrowserSession session)
 {
     public async Task<CourseCategories> ReadAsync(MoodleCourseId courseId)
     {
@@ -37,6 +38,7 @@ internal sealed class QuestionCategoryPage(MoodleBrowserSession session)
     {
         var reactiveLists = session.Page.Locator(Selectors.ReactiveCategoryLists);
         JsonElement rows;
+        var isClassic = false;
         if (await reactiveLists.CountAsync() > 0)
         {
             var items = session.Page.Locator(Selectors.ReactiveItems);
@@ -50,20 +52,35 @@ internal sealed class QuestionCategoryPage(MoodleBrowserSession session)
                 throw new MoodleAutomationException(MoodleProblem.UnrecognizedPage, detail: "Question Bank Categories");
             }
             rows = await links.EvaluateAllAsync<JsonElement>(Selectors.ReadClassicScript);
+            isClassic = true;
         }
         return rows.EnumerateArray()
-            .Select(ToCategoryRow)
+            .Select(row => ToCategoryRow(row, isClassic))
             .ToArray();
     }
 
-    private static CategoryRow ToCategoryRow(JsonElement row)
+    private static CategoryRow ToCategoryRow(JsonElement row, bool isClassic)
     {
         var categoryValue = row.GetProperty("cat").GetString()!;
         var categoryRef = MoodleCategoryRef.Parse(categoryValue);
-        var name = row.GetProperty("name").GetString()!;
+        var rawName = row.GetProperty("name").GetString()!;
+        var name = isClassic ? NormalizeClassicCategoryName(rawName) : rawName;
         var parentValue = row.GetProperty("parentCat").GetString()!;
         return new CategoryRow(Ref: categoryRef, Name: name, ParentValue: parentValue);
     }
+
+    /// <summary>
+    /// Strips Mustache indentation/newlines and the trailing <c>(N)</c> question count from a
+    /// Moodle 4.1–4.4 category link without collapsing internal runs of spaces in the name.
+    /// </summary>
+    internal static string NormalizeClassicCategoryName(string rawText)
+    {
+        var trimmed = rawText.Trim();
+        return TrailingQuestionCountPattern().Replace(input: trimmed, replacement: "");
+    }
+
+    [GeneratedRegex(@"\s*\(\d+\)$")]
+    private static partial Regex TrailingQuestionCountPattern();
 }
 
 internal static class CategoryTree

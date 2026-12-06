@@ -15,6 +15,7 @@ public enum MoodleProblem
     CourseMismatch,
     UnrecognizedPage,
     TooManyQuestions,
+    QuestionNameColumnMissing,
     AmbiguousCategory,
     ImportFailed,
     ImportIncomplete,
@@ -43,6 +44,9 @@ public sealed class MoodleAutomationException(MoodleProblem problem, string deta
             .Set(MoodleProblem.CourseMismatch, "The course does not exist or the user cannot manage its question bank.")
             .Set(MoodleProblem.UnrecognizedPage, "The page layout is not one of the supported Moodle versions (4.1 to 4.5).")
             .Set(MoodleProblem.TooManyQuestions, "A question bank category has more questions than fit on one page.")
+            .Set(
+                MoodleProblem.QuestionNameColumnMissing,
+                "The question bank view is missing the question name/ID column (qnameidnumbertags). Enable the 'View question name' question bank column in Moodle.")
             .Set(MoodleProblem.AmbiguousCategory, "Multiple Question Bank Categories match the target path.")
             .Set(MoodleProblem.ImportFailed, "Moodle rejected the question import.")
             .Set(MoodleProblem.ImportIncomplete, "The import finished, but not every planned question is in the bank.")

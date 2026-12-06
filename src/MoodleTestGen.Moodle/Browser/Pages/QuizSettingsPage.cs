@@ -56,13 +56,25 @@ internal sealed class QuizSettingsPage(MoodleBrowserSession session)
         {
             await SetDateAsync(OpenTimeField, settings.OpenTime.ValueOrThrow);
         }
+        else
+        {
+            await Page.Locator(Selectors.DateEnabled(OpenTimeField)).UncheckAsync();
+        }
         if (settings.CloseTime.HasValue)
         {
             await SetDateAsync(CloseTimeField, settings.CloseTime.ValueOrThrow);
         }
+        else
+        {
+            await Page.Locator(Selectors.DateEnabled(CloseTimeField)).UncheckAsync();
+        }
         if (settings.TimeLimit.HasValue)
         {
             await SetTimeLimitAsync(settings.TimeLimit.ValueOrThrow);
+        }
+        else
+        {
+            await Page.Locator(Selectors.TimeLimitEnabled).UncheckAsync();
         }
         await SelectAsync(Selectors.Attempts, settings.Attempts.Value);
         if (settings.Attempts != QuizAttemptLimit.Single)

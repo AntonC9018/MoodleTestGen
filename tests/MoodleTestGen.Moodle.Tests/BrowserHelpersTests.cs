@@ -429,6 +429,80 @@ public sealed class BrowserHelpersTests
         Assert.Equal(expected: "", actual: applyError.DiagnosticsDirectory);
     }
 
+    [Fact]
+    public void QuestionBankParseQuestionsParsesRowsAndRejectsMissingNameColumn()
+    {
+        var categoryId = new MoodleCategoryId(12);
+        var contextId = new MoodleContextId(11);
+        var category = new MoodleCategoryRef(Category: categoryId, Context: contextId);
+
+        using var validDoc = JsonDocument.Parse("""
+            {
+                "missingNameColumn": false,
+                "rows": [
+                    { "id": 101, "name": "q1", "idNumber": "id-1", "isHidden": false },
+                    { "id": 102, "name": "q2", "idNumber": "", "isHidden": true }
+                ]
+            }
+            """);
+        var questions = QuestionBankPage.ParseQuestions(validDoc.RootElement, category);
+
+        Assert.Equal(expected: 2, actual: questions.Count);
+        Assert.Equal(expected: 101, actual: questions[0].Id.Value);
+        Assert.Equal(expected: "q1", actual: questions[0].Name);
+        Assert.Equal(expected: "id-1", actual: questions[0].IdNumber.Value.Value);
+        Assert.False(questions[0].IsHidden);
+        Assert.Equal(expected: 102, actual: questions[1].Id.Value);
+        Assert.False(questions[1].IdNumber.HasValue);
+        Assert.True(questions[1].IsHidden);
+
+        using var missingColDoc = JsonDocument.Parse("""
+            {
+                "missingNameColumn": true,
+                "rows": []
+            }
+            """);
+        var error = Assert.Throws<MoodleAutomationException>(() =>
+            QuestionBankPage.ParseQuestions(missingColDoc.RootElement, category));
+        Assert.Equal(expected: MoodleProblem.QuestionNameColumnMissing, actual: error.Problem);
+        Assert.Equal(expected: "12,11", actual: error.Detail);
+    }
+
+    [Theory]
+    [InlineData("\n        Default for Course 1\n         (0)\n    ", "Default for Course 1")]
+    [InlineData("\n        Quiz  A\n         (12)\n    ", "Quiz  A")]
+    [InlineData("\n        Quiz  (2)\n        \n         (5)\n    ", "Quiz  (2)")]
+    [InlineData("  A   B   C  (0) ", "A   B   C")]
+    [InlineData("  NoCount  Here  ", "NoCount  Here")]
+    public void NormalizeClassicCategoryNamePreservesInternalWhitespace(string rawText, string expected)
+    {
+        var actual = QuestionCategoryPage.NormalizeClassicCategoryName(rawText);
+
+        Assert.Equal(expected: expected, actual: actual);
+    }
+
+    [Theory]
+    [InlineData(MoodleProblem.LoginNeedsInteraction, true, true)]
+    [InlineData(MoodleProblem.LoginNeedsInteraction, false, false)]
+    [InlineData(MoodleProblem.LoginRejected, true, false)]
+    public void LoginFallbackOnlyTriggersOnCaptchaWhenHeaded(
+        MoodleProblem problem,
+        bool headed,
+        bool expectedFallback)
+    {
+        var exception = new MoodleAutomationException(problem, detail: "");
+        var options = new MoodleConnectionOptions
+        {
+            BaseUrl = new Uri("https://moodle.example.edu/"),
+            StorageStatePath = "state.json",
+            Headed = headed,
+        };
+
+        var actual = LoginPage.ShouldFallbackToInteractiveSignIn(exception, options);
+
+        Assert.Equal(expected: expectedFallback, actual: actual);
+    }
+
     private static void WriteZipTextEntry(ZipArchive archive, string entryName, string content)
     {
         var entry = archive.CreateEntry(entryName);

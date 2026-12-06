@@ -19,7 +19,14 @@ internal sealed class LoginPage(MoodleBrowserSession session)
         var options = session.Options;
         if (options.Password.Length > 0)
         {
-            await SignInWithPasswordAsync(username: options.Username, password: options.Password);
+            try
+            {
+                await SignInWithPasswordAsync(username: options.Username, password: options.Password);
+            }
+            catch (MoodleAutomationException exception) when (ShouldFallbackToInteractiveSignIn(exception, options))
+            {
+                await WaitForInteractiveSignInAsync(options.Username, cancellationToken);
+            }
         }
         else if (options.Headed)
         {
@@ -30,6 +37,21 @@ internal sealed class LoginPage(MoodleBrowserSession session)
             throw new MoodleAutomationException(MoodleProblem.NotSignedIn, detail: "");
         }
         await session.SaveStorageStateAsync(cancellationToken);
+    }
+
+    internal static bool ShouldFallbackToInteractiveSignIn(
+        MoodleAutomationException exception,
+        MoodleConnectionOptions options)
+    {
+        if (exception.Problem != MoodleProblem.LoginNeedsInteraction)
+        {
+            return false;
+        }
+        if (!options.Headed)
+        {
+            return false;
+        }
+        return true;
     }
 
     private async Task SignInWithPasswordAsync(string username, string password)

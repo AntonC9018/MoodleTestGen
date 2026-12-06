@@ -15,8 +15,20 @@ internal sealed class QuestionBankPage(MoodleBrowserSession session)
             throw new MoodleAutomationException(MoodleProblem.TooManyQuestions, detail: category.ToQueryValue());
         }
         var rows = session.Page.Locator($"{Selectors.Table} > tbody > tr");
-        var questions = await rows.EvaluateAllAsync<JsonElement>(Selectors.ReadRowsScript);
-        return questions.EnumerateArray()
+        var payload = await rows.EvaluateAllAsync<JsonElement>(Selectors.ReadRowsScript);
+        return ParseQuestions(payload, category);
+    }
+
+    internal static IReadOnlyList<ExistingQuestion> ParseQuestions(JsonElement payload, MoodleCategoryRef category)
+    {
+        if (payload.GetProperty("missingNameColumn").GetBoolean())
+        {
+            throw new MoodleAutomationException(
+                MoodleProblem.QuestionNameColumnMissing,
+                detail: category.ToQueryValue());
+        }
+        return payload.GetProperty("rows")
+            .EnumerateArray()
             .Select(question => ToExistingQuestion(question, category))
             .ToArray();
     }
