@@ -8,6 +8,7 @@ select_version "${1:-4.5}"
 # The webserver runs as www-data, so checked-out files must be world-readable.
 umask 022
 mkdir -p "$WORK_DIR"
+ensure_admin_password
 
 if [[ ! -d "$WORK_DIR/moodle-docker/.git" ]]; then
     git clone --quiet "$MOODLE_DOCKER_REPO" "$WORK_DIR/moodle-docker"

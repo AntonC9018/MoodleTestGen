@@ -14,7 +14,6 @@ fi
 
 # Local-only credentials for the throwaway test site. They never leave this machine.
 ADMIN_USERNAME="admin"
-ADMIN_PASSWORD="MoodleTestGen-1"
 
 select_version() {
     local version="${1:-4.5}"
@@ -36,12 +35,35 @@ select_version() {
     esac
     MOODLE_VERSION="$version"
     MOODLE_DIR="$WORK_DIR/moodle-${version}"
+    PASSWORD_FILE="$WORK_DIR/.admin-password-${version}"
     export COMPOSE_PROJECT_NAME="moodletestgen-${version//./}"
     export MOODLE_DOCKER_WWWROOT="$MOODLE_DIR"
     export MOODLE_DOCKER_DB="pgsql"
     export MOODLE_DOCKER_PHP_VERSION="$PHP_VERSION"
-    export MOODLE_DOCKER_WEB_PORT="$WEB_PORT"
-    MOODLE_URL="http://localhost:${WEB_PORT}"
+    export MOODLE_DOCKER_WEB_HOST="127.0.0.1"
+    export MOODLE_DOCKER_WEB_PORT="127.0.0.1:${WEB_PORT}"
+    MOODLE_URL="http://127.0.0.1:${WEB_PORT}"
+}
+
+ensure_admin_password() {
+    if [[ -s "$PASSWORD_FILE" ]]; then
+        chmod 600 "$PASSWORD_FILE"
+        IFS= read -r ADMIN_PASSWORD < "$PASSWORD_FILE"
+        return
+    fi
+    local random_hex
+    random_hex="$(od -An -tx1 -N 12 /dev/urandom | tr -d ' \n')"
+    if [[ ${#random_hex} -lt 24 ]]; then
+        echo "Failed to generate random admin password." >&2
+        exit 1
+    fi
+    # Meets Moodle's password policy (upper, lower, digit, symbol, >= 12 chars).
+    ADMIN_PASSWORD="Mtg!A1-${random_hex}"
+    (
+        umask 077
+        printf '%s\n' "$ADMIN_PASSWORD" > "$PASSWORD_FILE"
+    )
+    chmod 600 "$PASSWORD_FILE"
 }
 
 compose() {

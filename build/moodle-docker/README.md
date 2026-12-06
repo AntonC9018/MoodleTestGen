@@ -6,8 +6,8 @@ Throwaway Moodle sites for the `MoodleTestGen.Moodle.IntegrationTests`, built on
 
 | Version | Moodle tag | PHP | URL                     |
 | ------- | ---------- | --- | ----------------------- |
-| 4.5     | `v4.5.17`  | 8.3 | `http://localhost:8405` |
-| 4.1     | `v4.1.22`  | 8.1 | `http://localhost:8401` |
+| 4.5     | `v4.5.17`  | 8.3 | `http://127.0.0.1:8405` |
+| 4.1     | `v4.1.22`  | 8.1 | `http://127.0.0.1:8401` |
 
 Requires Docker with Compose, git and curl. Run one version at a time: each site is heavy.
 
