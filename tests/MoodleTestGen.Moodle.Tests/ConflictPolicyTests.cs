@@ -1,3 +1,5 @@
+using Anton.Utilities;
+
 namespace MoodleTestGen.Moodle.Tests;
 
 public sealed class ConflictPolicyTests
@@ -7,7 +9,7 @@ public sealed class ConflictPolicyTests
     {
         var policy = ConflictPolicy.AbortOnAnyConflict;
 
-        foreach (var kind in Enum.GetValues<ConflictKind>())
+        foreach (var kind in new EnumMembers<ConflictKind>())
         {
             Assert.Equal(expected: ConflictResolution.Abort, actual: policy[kind]);
         }

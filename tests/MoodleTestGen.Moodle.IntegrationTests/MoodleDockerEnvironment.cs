@@ -40,8 +40,8 @@ internal static class MoodleDockerEnvironment
             BaseUrl = Url,
             Username = Username,
             Password = withPassword ? Password : "",
-            StorageStatePath = Path.Combine(directory.Path, "storage-state.json"),
-            DiagnosticsDirectory = Path.Combine(directory.Path, "diagnostics"),
+            StorageStatePath = Path.Combine(path1: directory.Path, path2: "storage-state.json"),
+            DiagnosticsDirectory = Path.Combine(path1: directory.Path, path2: "diagnostics"),
             BrowserExecutablePath = Read(BrowserVariable),
         };
     }

@@ -169,6 +169,31 @@ public sealed class BrowserHelpersTests
     }
 
     [Fact]
+    public void CategoryRefParseAcceptsPositiveCategoryAndContextIds()
+    {
+        var parsed = MoodleCategoryRef.Parse("12,34");
+
+        Assert.Equal(expected: 12, actual: parsed.Category.Value);
+        Assert.Equal(expected: 34, actual: parsed.Context.Value);
+        Assert.Equal(expected: "12,34", actual: parsed.ToQueryValue());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("12")]
+    [InlineData("12,34,56")]
+    [InlineData("0,11")]
+    [InlineData("11,0")]
+    [InlineData("-1,11")]
+    [InlineData("11,-2")]
+    [InlineData("abc,11")]
+    [InlineData("11,xyz")]
+    public void CategoryRefParseRejectsInvalidOrNonPositiveValues(string value)
+    {
+        Assert.Throws<FormatException>(() => MoodleCategoryRef.Parse(value));
+    }
+
+    [Fact]
     public void ApplyExceptionExplainsWhetherMoodleMayHaveChanged()
     {
         var cause = new MoodleAutomationException(MoodleProblem.ImportFailed, detail: "Bad file. sesskey=AbC123xyz9");

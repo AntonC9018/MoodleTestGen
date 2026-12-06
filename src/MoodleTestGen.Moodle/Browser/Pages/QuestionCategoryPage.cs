@@ -99,7 +99,7 @@ internal static class CategoryTree
         {
             return known;
         }
-        var segment = row.Name.Replace("/", "//", StringComparison.Ordinal);
+        var segment = row.Name.Replace(oldValue: "/", newValue: "//", comparisonType: StringComparison.Ordinal);
         var path = rows.TryGetValue(row.ParentValue, out var parent)
             ? $"{PathOf(parent, rows, paths)}/{segment}"
             : segment;

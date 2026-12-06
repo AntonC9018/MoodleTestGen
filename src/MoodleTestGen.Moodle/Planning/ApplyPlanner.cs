@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Globalization;
+using Anton.Utilities;
 
 namespace MoodleTestGen.Moodle;
 
@@ -6,6 +8,14 @@ namespace MoodleTestGen.Moodle;
 public static class ApplyPlanner
 {
     private const int MaximumCopyNumber = 1000;
+
+    private static readonly OneForEachEnumMemberArray<QuizEditability, string> EditabilityDescriptions =
+        OneForEach.Enum<QuizEditability>()
+            .Builder<string>()
+            .Set(QuizEditability.NotInspected, "not inspected")
+            .Set(QuizEditability.Editable, "no attempts yet")
+            .Set(QuizEditability.LockedByAttempts, "locked by student attempts")
+            .Build();
 
     /// <summary>The categories and title the request targets, before any conflict is resolved.</summary>
     public static ApplyTargets Targets(MoodleApplyRequest request)
@@ -169,6 +179,7 @@ public static class ApplyPlanner
                     continue;
                 }
                 var existingPath = categoryPaths[duplicate.Category];
+                Debug.Assert(question.IdNumber.HasValue, "Built quiz questions always have an idnumber.");
                 var idNumber = question.IdNumber.Value.Value;
                 var hiddenSuffix = duplicate.IsHidden ? " [hidden]" : "";
                 var existingQuestion = $"question {duplicate.Id.Value} '{duplicate.Name}'{hiddenSuffix} in '{existingPath.Value}'";
@@ -200,6 +211,7 @@ public static class ApplyPlanner
 
     private static ExistingQuestion? FindDuplicate(QuizQuestion question, ExistingQuestion[] candidates)
     {
+        Debug.Assert(question.IdNumber.HasValue, "Built quiz questions always have an idnumber.");
         var idNumber = question.IdNumber.Value.Value;
         var byIdNumber = candidates.FirstOrDefault(existing =>
         {
@@ -362,12 +374,7 @@ public static class ApplyPlanner
 
     private static string DescribeQuiz(ExistingQuiz quiz)
     {
-        var editability = quiz.Editability switch
-        {
-            QuizEditability.LockedByAttempts => "locked by student attempts",
-            QuizEditability.Editable => "no attempts yet",
-            _ => "not inspected",
-        };
+        var editability = EditabilityDescriptions[quiz.Editability];
         return $"'{quiz.Title}' (cmid {quiz.Id.Value}, {editability})";
     }
 }

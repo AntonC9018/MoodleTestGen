@@ -147,10 +147,11 @@ public sealed class MoodleApplyTests
         Assert.True(error.HasDiagnostics);
         foreach (var file in new[] { "page.png", "page.html", "trace.zip", "diagnostics.json" })
         {
-            var path = Path.Combine(error.DiagnosticsDirectory, file);
+            var path = Path.Combine(path1: error.DiagnosticsDirectory, path2: file);
             Assert.True(File.Exists(path), file);
         }
-        var html = await File.ReadAllTextAsync(Path.Combine(error.DiagnosticsDirectory, "page.html"));
+        var htmlPath = Path.Combine(path1: error.DiagnosticsDirectory, path2: "page.html");
+        var html = await File.ReadAllTextAsync(htmlPath);
         Assert.DoesNotMatch(expectedRegexPattern: "sesskey\":\"(?!REDACTED)", actualString: html);
     }
 

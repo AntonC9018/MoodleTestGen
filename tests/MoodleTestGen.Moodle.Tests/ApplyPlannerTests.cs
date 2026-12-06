@@ -355,6 +355,58 @@ public sealed class ApplyPlannerTests
     }
 
     [Fact]
+    public void FreshNameUnavailableExplainsSelectorRequirementWhenCategoryNeverFrees()
+    {
+        var builder = new QuizBuilder();
+        builder.Languages(Language.En);
+        builder.XmlOptions(options =>
+        {
+            options.BaseCategory = new BaseCategoryPath("Quiz");
+            options.CategoryPathSelector = (_, _) => new FullCategoryPath("Fixed");
+        });
+        builder.QuestionSet("Set1", questions =>
+        {
+            questions.Essay(question =>
+            {
+                question.Name("q1");
+                question.Question(text => text.Text("Explain."));
+            });
+        });
+        var quiz = builder.Build("Exam");
+        var moodle = new Fixtures();
+        moodle.Category("Fixed");
+        var policy = Fixtures.Policy(category: ConflictResolution.CreateNew);
+
+        var error = Assert.Throws<FreshNameUnavailableException>(() =>
+            ApplyPlanner.Plan(Fixtures.Request(quiz, policy), moodle.Snapshot()));
+
+        Assert.Equal(expected: "Quiz", actual: error.OriginalName);
+        Assert.Contains(expectedSubstring: "CategoryPathSelector", actualString: error.Message);
+    }
+
+    [Fact]
+    public void ReportOmitsGradeMethodForSingleAttemptAndShowsItForMultiple()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var singleAttemptPlan = ApplyPlanner.Plan(Fixtures.Request(quiz), new Fixtures().Snapshot());
+        var multiAttemptSettings = new MoodleQuizSettings
+        {
+            Attempts = new QuizAttemptLimit(3),
+            GradeMethod = QuizGradeMethod.Average,
+        };
+        var multiAttemptPlan = ApplyPlanner.Plan(
+            Fixtures.Request(quiz, settings: multiAttemptSettings),
+            new Fixtures().Snapshot());
+
+        var singleReport = ApplyPlanReport.Render(singleAttemptPlan);
+        var multiReport = ApplyPlanReport.Render(multiAttemptPlan);
+
+        Assert.DoesNotContain(expectedSubstring: "grade method", actualString: singleReport);
+        Assert.Contains(expectedSubstring: "attempts: 1", actualString: singleReport);
+        Assert.Contains(expectedSubstring: "attempts: 3; grade method: Average", actualString: multiReport);
+    }
+
+    [Fact]
     public void ReportListsStatusConflictsAndResolutions()
     {
         var quiz = Fixtures.CreateQuiz();

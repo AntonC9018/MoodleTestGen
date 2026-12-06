@@ -19,21 +19,57 @@ public readonly partial record struct MoodleCourseId(int Value)
 
 /// <summary>The database id of a Moodle context.</summary>
 [Wrapper]
-public readonly partial record struct MoodleContextId(int Value);
+public readonly partial record struct MoodleContextId(int Value)
+{
+    public int Value { get; } = Validate(Value);
+
+    private static int Validate(int value)
+    {
+        Debug.Assert(value > 0, "Moodle context ids are positive.");
+        return value;
+    }
+}
 
 /// <summary>The database id of a Moodle question bank category.</summary>
 [Wrapper]
-public readonly partial record struct MoodleCategoryId(int Value);
+public readonly partial record struct MoodleCategoryId(int Value)
+{
+    public int Value { get; } = Validate(Value);
+
+    private static int Validate(int value)
+    {
+        Debug.Assert(value > 0, "Moodle category ids are positive.");
+        return value;
+    }
+}
 
 /// <summary>The database id of a Moodle question (one version of a question bank entry).</summary>
 [Wrapper(OptionalType = typeof(OptionalMoodleQuestionId))]
-public readonly partial record struct MoodleQuestionId(int Value);
+public readonly partial record struct MoodleQuestionId(int Value)
+{
+    public int Value { get; } = Validate(Value);
+
+    private static int Validate(int value)
+    {
+        Debug.Assert(value > 0, "Moodle question ids are positive.");
+        return value;
+    }
+}
 
 public readonly partial record struct OptionalMoodleQuestionId;
 
 /// <summary>The course module id of an activity (<c>mod/quiz/view.php?id=</c>).</summary>
 [Wrapper]
-public readonly partial record struct MoodleCourseModuleId(int Value);
+public readonly partial record struct MoodleCourseModuleId(int Value)
+{
+    public int Value { get; } = Validate(Value);
+
+    private static int Validate(int value)
+    {
+        Debug.Assert(value > 0, "Moodle course module ids are positive.");
+        return value;
+    }
+}
 
 /// <summary>
 /// A question bank category together with its context, as Moodle encodes it in <c>cat</c> query
@@ -53,8 +89,26 @@ public readonly record struct MoodleCategoryRef(MoodleCategoryId Category, Moodl
         {
             throw new FormatException("Expected a Moodle category value '<categoryId>,<contextId>'.");
         }
-        var category = int.Parse(parts[0], CultureInfo.InvariantCulture);
-        var context = int.Parse(parts[1], CultureInfo.InvariantCulture);
+        var categoryParsed = int.TryParse(
+            s: parts[0],
+            style: NumberStyles.Integer,
+            provider: CultureInfo.InvariantCulture,
+            result: out var category);
+        var contextParsed = int.TryParse(
+            s: parts[1],
+            style: NumberStyles.Integer,
+            provider: CultureInfo.InvariantCulture,
+            result: out var context);
+        if (!categoryParsed || category <= 0)
+        {
+            throw new FormatException(
+                "Expected positive integers in Moodle category value '<categoryId>,<contextId>'.");
+        }
+        if (!contextParsed || context <= 0)
+        {
+            throw new FormatException(
+                "Expected positive integers in Moodle category value '<categoryId>,<contextId>'.");
+        }
         var categoryId = new MoodleCategoryId(category);
         var contextId = new MoodleContextId(context);
         return new(Category: categoryId, Context: contextId);

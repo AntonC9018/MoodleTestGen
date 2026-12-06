@@ -129,7 +129,14 @@ public static class ApplyPlanReport
         var attempts = settings.Attempts == QuizAttemptLimit.Unlimited
             ? "unlimited"
             : settings.Attempts.Value.ToString(CultureInfo.InvariantCulture);
-        writer.WriteLine($"  attempts: {attempts}; grade method: {settings.GradeMethod}");
+        if (settings.Attempts == QuizAttemptLimit.Single)
+        {
+            writer.WriteLine($"  attempts: {attempts}");
+        }
+        else
+        {
+            writer.WriteLine($"  attempts: {attempts}; grade method: {settings.GradeMethod}");
+        }
         writer.WriteLine($"  shuffle answers: {settings.ShuffleAnswers}; shuffle questions: {settings.ShuffleQuestions}");
         var maximumGrade = settings.MaximumGrade.HasValue
             ? settings.MaximumGrade.ValueOrThrow.Value.ToString(CultureInfo.InvariantCulture)
