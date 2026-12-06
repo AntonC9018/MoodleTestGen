@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using Anton.Utilities;
 using Microsoft.Playwright;
@@ -5,11 +6,22 @@ using Selectors = MoodleTestGen.Moodle.Browser.MoodleSelectors.QuizForm;
 
 namespace MoodleTestGen.Moodle.Browser.Pages;
 
-/// <summary>Creates a Moodle Quiz activity through <c>course/modedit.php</c>.</summary>
+/// <summary>
+/// Result of creating a quiz activity. When the form started visible, the quiz is created hidden
+/// (<c>"0"</c>) and <see cref="VisibilityToRestore"/> records the value to restore once apply and
+/// verification succeed; empty when visibility was already hidden or could not be changed.
+/// </summary>
+internal readonly record struct CreatedQuiz(MoodleCourseModuleId Id, string VisibilityToRestore)
+{
+    public bool NeedsVisibilityRestore => VisibilityToRestore.Length > 0;
+}
+
+/// <summary>Creates and updates a Moodle Quiz activity through <c>course/modedit.php</c>.</summary>
 internal sealed class QuizSettingsPage(MoodleBrowserSession session)
 {
     private const string OpenTimeField = "timeopen";
     private const string CloseTimeField = "timeclose";
+    private const string HiddenVisibility = "0";
     private const int SecondsPerMinute = 60;
     private const int SecondsUnit = 1;
 
@@ -39,18 +51,14 @@ internal sealed class QuizSettingsPage(MoodleBrowserSession session)
 
     private IPage Page => session.Page;
 
-    public async Task<MoodleCourseModuleId> CreateAsync(
+    public async Task<CreatedQuiz> CreateAsync(
         MoodleCourseId course,
         MoodleCourseSection section,
         string title,
         MoodleQuizSettings settings)
     {
         await session.GotoAsync(relativeUrl: MoodleUrls.NewQuiz(course, section), expectedPageId: MoodleSelectors.PageIds.QuizForm);
-        var expandAll = Page.Locator(MoodleSelectors.Page.ExpandAll);
-        if (await expandAll.CountAsync() > 0)
-        {
-            await expandAll.First.ClickAsync();
-        }
+        await ExpandAllAsync();
         await Page.Locator(Selectors.Name).FillAsync(title);
         if (settings.OpenTime.HasValue)
         {
@@ -88,12 +96,56 @@ internal sealed class QuizSettingsPage(MoodleBrowserSession session)
             await SetReviewOptionsAsync(settings.ReviewOptions.ValueOrThrow);
         }
 
+        var visibilityToRestore = await HideUntilPublishedAsync();
+
         await session.ClickAndWaitForNavigationAsync(Page.Locator(Selectors.SaveAndDisplay));
         await ThrowOnValidationErrorsAsync();
         await session.ExpectPageAsync(MoodleSelectors.PageIds.QuizView);
         var url = new Uri(Page.Url);
         var id = System.Web.HttpUtility.ParseQueryString(url.Query)["id"]!;
-        return new MoodleCourseModuleId(int.Parse(id, CultureInfo.InvariantCulture));
+        var quizId = new MoodleCourseModuleId(int.Parse(id, CultureInfo.InvariantCulture));
+        return new CreatedQuiz(Id: quizId, VisibilityToRestore: visibilityToRestore);
+    }
+
+    /// <summary>Updates the quiz's course visibility after questions and settings are verified.</summary>
+    public async Task SetVisibilityAsync(MoodleCourseModuleId quiz, string visibility)
+    {
+        Debug.Assert(visibility.Length > 0, "Visibility value must not be empty.");
+        await session.GotoAsync(relativeUrl: MoodleUrls.EditQuiz(quiz), expectedPageId: MoodleSelectors.PageIds.QuizForm);
+        await ExpandAllAsync();
+        await Page.Locator(Selectors.Visible).SelectOptionAsync(visibility);
+        await session.ClickAndWaitForNavigationAsync(Page.Locator(Selectors.SaveAndDisplay));
+        await ThrowOnValidationErrorsAsync();
+        await session.ExpectPageAsync(MoodleSelectors.PageIds.QuizView);
+    }
+
+    private async Task ExpandAllAsync()
+    {
+        var expandAll = Page.Locator(MoodleSelectors.Page.ExpandAll);
+        if (await expandAll.CountAsync() > 0)
+        {
+            await expandAll.First.ClickAsync();
+        }
+    }
+
+    private async Task<string> HideUntilPublishedAsync()
+    {
+        var visible = Page.Locator(Selectors.Visible);
+        if (await visible.CountAsync() == 0)
+        {
+            return "";
+        }
+        if (!await visible.IsEnabledAsync())
+        {
+            return "";
+        }
+        var initialVisibility = await visible.InputValueAsync();
+        if (initialVisibility == HiddenVisibility)
+        {
+            return "";
+        }
+        await visible.SelectOptionAsync(HiddenVisibility);
+        return initialVisibility;
     }
 
     private async Task SetDateAsync(string field, MoodleWallClockTime time)

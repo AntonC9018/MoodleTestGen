@@ -253,6 +253,7 @@ internal static class MoodleSelectors
         public const string Attempts = "select#id_attempts";
         public const string GradeMethod = "select#id_grademethod";
         public const string ShuffleAnswers = "select#id_shuffleanswers";
+        public const string Visible = "select#id_visible[name=\"visible\"]";
         public const string SaveAndDisplay = "input#id_submitbutton[name=\"submitbutton\"]";
         public const string ValidationErrors = ".invalid-feedback:not(:empty)";
 

@@ -221,7 +221,11 @@ public sealed class BrowserHelpersTests
         Assert.Contains(expectedSubstring: "/tmp/bundle", actualString: mutating.Message);
         Assert.DoesNotContain(expectedSubstring: "AbC123xyz9", actualString: mutating.Message);
         Assert.True(MoodleApplySteps.IsMutating(MoodleApplyStep.ImportQuestions));
+        Assert.True(MoodleApplySteps.IsMutating(MoodleApplyStep.PublishQuiz));
         Assert.False(MoodleApplySteps.IsMutating(MoodleApplyStep.VerifyImport));
+        Assert.Equal(expected: "making the Moodle Quiz visible", actual: MoodleApplySteps.Describe(MoodleApplyStep.PublishQuiz));
+        var editQuizUrl = MoodleUrls.EditQuiz(new MoodleCourseModuleId(42));
+        Assert.Equal(expected: "course/modedit.php?update=42&return=1", actual: editQuizUrl);
     }
 
     [Theory]

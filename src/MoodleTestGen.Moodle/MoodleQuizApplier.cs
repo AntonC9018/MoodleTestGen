@@ -96,7 +96,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         Debug.Assert(plan.IsReady, "Only a plan without blockers can be applied.");
         var request = plan.Request;
         var resolved = await ImportAndResolveAsync(plan, cancellationToken);
-        var quizId = await RunStepAsync(
+        var createdQuiz = await RunStepAsync(
             MoodleApplyStep.CreateQuiz,
             () => new QuizSettingsPage(_session).CreateAsync(
                 course: request.CourseId,
@@ -104,6 +104,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
                 title: plan.QuizTitle,
                 settings: request.Settings),
             cancellationToken);
+        var quizId = createdQuiz.Id;
         await RunStepAsync(
             MoodleApplyStep.AddQuestions,
             () => AddQuestionsAsync(plan, quizId, resolved, cancellationToken),
@@ -116,6 +117,13 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             MoodleApplyStep.VerifyQuiz,
             () => VerifyQuizAsync(plan, quizId),
             cancellationToken);
+        if (createdQuiz.NeedsVisibilityRestore)
+        {
+            await RunStepAsync(
+                MoodleApplyStep.PublishQuiz,
+                () => new QuizSettingsPage(_session).SetVisibilityAsync(quizId, createdQuiz.VisibilityToRestore),
+                cancellationToken);
+        }
         await RunStepAsync(
             MoodleApplyStep.VerifyQuiz,
             () => _session.SaveStorageStateAsync(cancellationToken),

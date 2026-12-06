@@ -63,6 +63,11 @@ internal static class MoodleUrls
         return Format($"course/modedit.php?add=quiz&course={course.Value}&section={section.Value}&return=0&sr=0");
     }
 
+    public static string EditQuiz(MoodleCourseModuleId quiz)
+    {
+        return Format($"course/modedit.php?update={quiz.Value}&return=1");
+    }
+
     public static string QuizEdit(MoodleCourseModuleId quiz) => Format($"mod/quiz/edit.php?cmid={quiz.Value}");
 
     /// <summary>

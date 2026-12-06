@@ -252,6 +252,7 @@ public sealed class MoodleApplyTests
         Assert.Equal(expected: "2", actual: await ValueAsync("#id_attempts"));
         Assert.Equal(expected: "2", actual: await ValueAsync("#id_grademethod"));
         Assert.Equal(expected: "0", actual: await ValueAsync("#id_shuffleanswers"));
+        Assert.Equal(expected: "1", actual: await ValueAsync("#id_visible"));
         Assert.True(await page.Locator("#id_marksimmediately").IsCheckedAsync());
         Assert.False(await page.Locator("#id_correctnessimmediately").IsCheckedAsync());
         Assert.True(await page.Locator("#id_rightanswerclosed").IsCheckedAsync());

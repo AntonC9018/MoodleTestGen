@@ -16,6 +16,7 @@ public enum MoodleApplyStep
     AddQuestions,
     ConfigureQuiz,
     VerifyQuiz,
+    PublishQuiz,
 }
 
 public static class MoodleApplySteps
@@ -33,6 +34,7 @@ public static class MoodleApplySteps
             .Set(MoodleApplyStep.AddQuestions, "adding questions to the Moodle Quiz")
             .Set(MoodleApplyStep.ConfigureQuiz, "configuring the Moodle Quiz")
             .Set(MoodleApplyStep.VerifyQuiz, "verifying the Moodle Quiz")
+            .Set(MoodleApplyStep.PublishQuiz, "making the Moodle Quiz visible")
             .Build();
 
     /// <summary>The steps that change Moodle. Every other step only reads.</summary>
@@ -40,7 +42,8 @@ public static class MoodleApplySteps
         MoodleApplyStep.ImportQuestions,
         MoodleApplyStep.CreateQuiz,
         MoodleApplyStep.AddQuestions,
-        MoodleApplyStep.ConfigureQuiz);
+        MoodleApplyStep.ConfigureQuiz,
+        MoodleApplyStep.PublishQuiz);
 
     public static string Describe(MoodleApplyStep step) => Descriptions[step];
 
