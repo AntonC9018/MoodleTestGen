@@ -90,6 +90,7 @@ public sealed class PrintTests
         };
         builder.UseModel(context => new CustomPrintModel(
             QuizName: context.Quiz.Name,
+            CustomBanner: "Configured banner",
             Duration: context.Duration.ToString(),
             Questions: []));
 
@@ -107,18 +108,29 @@ public sealed class PrintTests
     public async Task PipelineBuilderCustomModelRendersDocxThroughInterface()
     {
         var outputDirectory = CreateTemporaryDirectory();
+        var customTemplatePath = Path.Combine(path1: outputDirectory, path2: "custom-template.docx");
         try
         {
+            CreatePatchedTemplate(
+                destinationPath: customTemplatePath,
+                searchText: "Sample print exam: {QuizName}",
+                replacementText: "Custom banner: {CustomBanner} ({QuizName})");
             PrintExamContext? captured = null;
             var builder = new PrintExamPipelineBuilder
             {
+                TemplatePath = customTemplatePath,
                 Duration = TimeSpan.FromMinutes(45),
                 Language = Language.En,
             };
             builder.UseModel(context =>
             {
                 captured = context;
-                return DefaultPrintExamModelMapper.Map(context);
+                var defaultModel = DefaultPrintExamModelMapper.Map(context);
+                return new CustomPrintModel(
+                    QuizName: defaultModel.QuizName,
+                    CustomBanner: "CUSTOM-BANNER-42",
+                    Duration: defaultModel.Duration,
+                    Questions: defaultModel.Questions);
             });
             IPrintExamPipeline pipeline = builder.Build();
             var quiz = CreateQuiz();
@@ -130,6 +142,9 @@ public sealed class PrintTests
             Assert.NotNull(captured);
             Assert.Equal(expected: TimeSpan.FromMinutes(45), actual: captured.Duration);
             Assert.Equal(expected: Language.En, actual: captured.Language);
+            var renderedText = ReadDocxText(generatedPath);
+            Assert.Contains(expectedSubstring: "CUSTOM-BANNER-42", actualString: renderedText);
+            Assert.Contains(expectedSubstring: "Synthetic quiz", actualString: renderedText);
         }
         finally
         {
@@ -139,8 +154,38 @@ public sealed class PrintTests
 
     private sealed record CustomPrintModel(
         string QuizName,
+        string CustomBanner,
         string Duration,
         IReadOnlyList<DefaultPrintQuestionModel> Questions);
+
+    private static void CreatePatchedTemplate(string destinationPath, string searchText, string replacementText)
+    {
+        var sampleTemplate = PrintTemplates.GetSampleTemplatePath();
+        File.Copy(sourceFileName: sampleTemplate, destFileName: destinationPath, overwrite: true);
+        using var archive = ZipFile.Open(destinationPath, ZipArchiveMode.Update);
+        var entry = archive.GetEntry("word/document.xml")!;
+        string xml;
+        using (var reader = new StreamReader(entry.Open()))
+        {
+            xml = reader.ReadToEnd();
+        }
+        var updatedXml = xml.Replace(oldValue: searchText, newValue: replacementText, comparisonType: StringComparison.Ordinal);
+        entry.Delete();
+        var replacementEntry = archive.CreateEntry("word/document.xml");
+        using var writer = new StreamWriter(replacementEntry.Open());
+        writer.Write(updatedXml);
+    }
+
+    private static string ReadDocxText(string docxPath)
+    {
+        using var archive = ZipFile.OpenRead(docxPath);
+        using var documentStream = archive.GetEntry("word/document.xml")!.Open();
+        var document = XDocument.Load(documentStream);
+        var textNodes = document.Descendants()
+            .Where(element => element.Name.LocalName == "t")
+            .Select(element => element.Value);
+        return string.Concat(values: textNodes);
+    }
 
     [Fact]
     public void CachePathUsesXdgCacheHomeOnLinux()

@@ -464,6 +464,54 @@ public sealed class QuizBuilderTests
     }
 
     [Fact]
+    public void MultiChoiceEqualSplitCountsOnlyFlexWrongIndependentlyOfExplicitNegativeFractions()
+    {
+        var builder = new QuizBuilder();
+        builder.Languages(Language.En);
+        builder.MultiChoice(question =>
+        {
+            question.Name("mixed-negative");
+            question.Scoring(MultiChoiceScoring.PenalizeWrong);
+            question.Question(text => text.Text("Pick one."));
+            question.Answer(answer => answer.Text("Right").Correct());
+            question.Answer(answer => answer.Text("Wrong 1").Wrong());
+            question.Answer(answer => answer.Text("Wrong 2").Wrong());
+            question.Answer(answer => answer.Text("Partial Penalty").Fraction(-0.25m));
+        });
+
+        var quiz = builder.Build();
+        var fractions = GetMultiChoiceAnswerFractions(quiz);
+        Assert.Equal(
+            expected: new[] { 100m, -50m, -50m, -25m },
+            actual: fractions);
+    }
+
+    [Fact]
+    public void DefaultMultiChoiceScoringPreservesMoodleStandardRounding()
+    {
+        MultiChoiceScoring defaultScoring = default;
+        Assert.True(defaultScoring.RoundToMoodleStandardFractions);
+        Assert.Equal(expected: MultiChoiceScoring.Default, actual: defaultScoring);
+
+        var builder = new QuizBuilder();
+        builder.Languages(Language.En);
+        builder.DefaultScoring(default);
+        builder.MultiChoice(question =>
+        {
+            question.Name("thirds-default");
+            question.Question(text => text.Text("Pick three."));
+            question.Answer(answer => answer.Text("A").Correct());
+            question.Answer(answer => answer.Text("B").Correct());
+            question.Answer(answer => answer.Text("C").Correct());
+        });
+
+        var quiz = builder.Build();
+        Assert.Equal(
+            expected: new[] { 33.3333333m, 33.3333333m, 33.3333333m },
+            actual: GetMultiChoiceAnswerFractions(quiz));
+    }
+
+    [Fact]
     public void MultiChoiceExplicitFractionsRespectAbsoluteVsScaledAndClamping()
     {
         var builder = new QuizBuilder();

@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Xml.Linq;
 using CommandDotNet.TestTools;
 using MoodleTestGen;
 using MoodleTestGen.Cli;
@@ -182,9 +184,50 @@ public sealed class CliTests
             var expectedRomanian = Path.Combine(path1: output, path2: "arithmetic-ro-variant-1.docx");
             Assert.True(File.Exists(expectedEnglish));
             Assert.True(File.Exists(expectedRomanian));
+            var englishText = ReadDocxText(expectedEnglish);
+            var romanianText = ReadDocxText(expectedRomanian);
+            Assert.Contains(expectedSubstring: "What is 2 + 2?", actualString: englishText);
+            Assert.DoesNotContain(expectedSubstring: "Cât face 2 + 2?", actualString: englishText);
+            Assert.Contains(expectedSubstring: "Cât face 2 + 2?", actualString: romanianText);
+            Assert.DoesNotContain(expectedSubstring: "What is 2 + 2?", actualString: romanianText);
             var consoleOutput = result.Console.Out.ToString() ?? "";
             Assert.Contains(expectedSubstring: expectedEnglish, actualString: consoleOutput);
             Assert.Contains(expectedSubstring: expectedRomanian, actualString: consoleOutput);
+        }
+        finally
+        {
+            if (Directory.Exists(output))
+            {
+                Directory.Delete(path: output, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void PrintLeavesOutputCleanWhenSecondLanguageFails()
+    {
+        var output = TemporaryDirectoryPath();
+        var missingTemplate = Path.Combine(path1: output, path2: "missing.docx");
+        try
+        {
+            var app = MoodleTestGenApp.CreateBuilder(args: []);
+            app.AddQuiz(
+                name: "arithmetic",
+                configure: ConfigureArithmeticQuiz,
+                configurePrint: builder =>
+                {
+                    if (builder.Language == Language.Ro)
+                    {
+                        builder.TemplatePath = missingTemplate;
+                    }
+                });
+
+            var runner = app.CreateRunner();
+            Assert.ThrowsAny<Exception>(() => runner.RunInMem(["print", "arithmetic", "--output", output]));
+            var publishedFiles = Directory.Exists(output)
+                ? Directory.GetFileSystemEntries(output)
+                : [];
+            Assert.Empty(publishedFiles);
         }
         finally
         {
@@ -216,11 +259,12 @@ public sealed class CliTests
             var appTemplate = Path.Combine(path1: workspace, path2: "app-template.docx");
             var quizTemplate = Path.Combine(path1: workspace, path2: "quiz-template.docx");
             var cliTemplate = Path.Combine(path1: workspace, path2: "cli-template.docx");
-            var sampleTemplate = PrintTemplates.GetSampleTemplatePath();
-            File.Copy(sourceFileName: sampleTemplate, destFileName: configTemplate);
-            File.Copy(sourceFileName: sampleTemplate, destFileName: appTemplate);
-            File.Copy(sourceFileName: sampleTemplate, destFileName: quizTemplate);
-            File.Copy(sourceFileName: sampleTemplate, destFileName: cliTemplate);
+            var flagTemplate = Path.Combine(path1: workspace, path2: "flag-template.docx");
+            CreateMarkedTemplate(destinationPath: configTemplate, marker: "TEMPLATE-CONFIG");
+            CreateMarkedTemplate(destinationPath: appTemplate, marker: "TEMPLATE-APP");
+            CreateMarkedTemplate(destinationPath: quizTemplate, marker: "TEMPLATE-QUIZ");
+            CreateMarkedTemplate(destinationPath: cliTemplate, marker: "TEMPLATE-CLI");
+            CreateMarkedTemplate(destinationPath: flagTemplate, marker: "TEMPLATE-FLAG");
 
             var trace = new List<string>();
             string? appSawTemplate = null;
@@ -276,6 +320,7 @@ public sealed class CliTests
             var secondVariantPath = Path.Combine(path1: output, path2: "Arithmetic-ro-variant-2.docx");
             Assert.True(File.Exists(firstVariantPath));
             Assert.True(File.Exists(secondVariantPath));
+            Assert.Contains(expectedSubstring: "TEMPLATE-QUIZ", actualString: ReadDocxText(firstVariantPath));
 
             var cliOutput = Path.Combine(path1: workspace, path2: "cli-out");
             var cliOverrideResult = runner.RunInMem([
@@ -295,6 +340,8 @@ public sealed class CliTests
             Assert.NotNull(capturedContext);
             Assert.Equal(expected: TimeSpan.FromMinutes(135), actual: capturedContext.Duration);
             Assert.Equal(expected: Language.En, actual: capturedContext.Language);
+            var cliVariantPath = Path.Combine(path1: cliOutput, path2: "Arithmetic-en-variant-1.docx");
+            Assert.Contains(expectedSubstring: "TEMPLATE-CLI", actualString: ReadDocxText(cliVariantPath));
 
             var missingCliTemplate = Path.Combine(path1: workspace, path2: "does-not-exist.docx");
             Assert.ThrowsAny<Exception>(() => runner.RunInMem([
@@ -314,22 +361,25 @@ public sealed class CliTests
             }
 
             var flagOverrideOutput = Path.Combine(path1: workspace, path2: "flag-out");
-            var missingFlagApp = MoodleTestGenApp.CreateBuilder(
-                args: ["print", "arithmetic", "--output", flagOverrideOutput, "--language", "en", "--print-template", missingCliTemplate],
+            var flagWinsApp = MoodleTestGenApp.CreateBuilder(
+                args: ["print", "arithmetic", "--output", flagOverrideOutput, "--language", "en", "--print-template", flagTemplate],
                 contentRoot: workspace);
-            missingFlagApp.AddQuiz(
+            flagWinsApp.AddQuiz(
                 name: "arithmetic",
                 configure: ConfigureArithmeticQuiz,
                 configurePrint: ConfigureQuizTemplate);
-            var missingFlagRunner = missingFlagApp.CreateRunner();
-            Assert.ThrowsAny<Exception>(() => missingFlagRunner.RunInMem([
+            var flagWinsRunner = flagWinsApp.CreateRunner();
+            var flagWinsResult = flagWinsRunner.RunInMem([
                 "print",
                 "arithmetic",
                 "--output",
                 flagOverrideOutput,
                 "--language",
                 "en",
-            ]));
+            ]);
+            Assert.Equal(expected: 0, actual: flagWinsResult.ExitCode);
+            var flagVariantPath = Path.Combine(path1: flagOverrideOutput, path2: "arithmetic-en-variant-1.docx");
+            Assert.Contains(expectedSubstring: "TEMPLATE-FLAG", actualString: ReadDocxText(flagVariantPath));
 
             var templateWinsOverFlagApp = MoodleTestGenApp.CreateBuilder(
                 args: [
@@ -340,7 +390,7 @@ public sealed class CliTests
                     "--language",
                     "en",
                     "--print-template",
-                    missingCliTemplate,
+                    flagTemplate,
                     "--template",
                     cliTemplate,
                 ],
@@ -361,6 +411,7 @@ public sealed class CliTests
                 cliTemplate,
             ]);
             Assert.Equal(expected: 0, actual: templateWinsResult.ExitCode);
+            Assert.Contains(expectedSubstring: "TEMPLATE-CLI", actualString: ReadDocxText(flagVariantPath));
         }
         finally
         {
@@ -381,6 +432,38 @@ public sealed class CliTests
         var uniqueId = Guid.NewGuid();
         var uniqueName = uniqueId.ToString("N");
         return Path.Combine(path1: tempDirectory, path2: uniqueName);
+    }
+
+    private static void CreateMarkedTemplate(string destinationPath, string marker)
+    {
+        var sampleTemplate = PrintTemplates.GetSampleTemplatePath();
+        File.Copy(sourceFileName: sampleTemplate, destFileName: destinationPath, overwrite: true);
+        using var archive = ZipFile.Open(destinationPath, ZipArchiveMode.Update);
+        var entry = archive.GetEntry("word/document.xml")!;
+        string xml;
+        using (var reader = new StreamReader(entry.Open()))
+        {
+            xml = reader.ReadToEnd();
+        }
+        var updatedXml = xml.Replace(
+            oldValue: "Sample print exam:",
+            newValue: $"{marker}:",
+            comparisonType: StringComparison.Ordinal);
+        entry.Delete();
+        var replacementEntry = archive.CreateEntry("word/document.xml");
+        using var writer = new StreamWriter(replacementEntry.Open());
+        writer.Write(updatedXml);
+    }
+
+    private static string ReadDocxText(string docxPath)
+    {
+        using var archive = ZipFile.OpenRead(docxPath);
+        using var documentStream = archive.GetEntry("word/document.xml")!.Open();
+        var document = XDocument.Load(documentStream);
+        var textNodes = document.Descendants()
+            .Where(element => element.Name.LocalName == "t")
+            .Select(element => element.Value);
+        return string.Concat(values: textNodes);
     }
 
     private static void ConfigureArithmeticQuiz(QuizBuilder quiz)

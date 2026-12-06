@@ -157,9 +157,15 @@ public enum NegativeFractionMode
 
 public readonly record struct MultiChoiceScoring()
 {
+    private readonly bool _disableMoodleStandardRounding;
+
     public WrongAnswerPenaltyMode WrongAnswerPenalty { get; init; } = WrongAnswerPenaltyMode.None;
     public NegativeFractionMode NegativeFractions { get; init; } = NegativeFractionMode.Absolute;
-    public bool RoundToMoodleStandardFractions { get; init; } = true;
+    public bool RoundToMoodleStandardFractions
+    {
+        get => !_disableMoodleStandardRounding;
+        init => _disableMoodleStandardRounding = !value;
+    }
 
     public static MultiChoiceScoring Default => new();
     public static MultiChoiceScoring PenalizeWrong
@@ -797,7 +803,7 @@ public sealed class MultiChoiceBuilder
         var hasExplicitPositive = false;
         var positiveCount = 0;
         var positiveWeightTotal = 0m;
-        var negativeCount = 0;
+        var flexWrongCount = 0;
         foreach (var pending in _answers)
         {
             switch (pending.Fraction.Kind)
@@ -808,7 +814,7 @@ public sealed class MultiChoiceBuilder
                     positiveWeightTotal += 1m;
                     break;
                 case AnswerFractionKind.FlexWrong:
-                    negativeCount++;
+                    flexWrongCount++;
                     break;
                 case AnswerFractionKind.Explicit:
                     if (pending.Fraction.Value > 0m)
@@ -816,10 +822,6 @@ public sealed class MultiChoiceBuilder
                         hasExplicitPositive = true;
                         positiveCount++;
                         positiveWeightTotal += pending.Fraction.Value;
-                    }
-                    else if (pending.Fraction.Value < 0m)
-                    {
-                        negativeCount++;
                     }
                     break;
                 default:
@@ -842,7 +844,7 @@ public sealed class MultiChoiceBuilder
                 single: single,
                 positiveCount: positiveCount,
                 positiveWeightTotal: positiveWeightTotal,
-                negativeCount: negativeCount);
+                flexWrongCount: flexWrongCount);
             resolvedAnswers[index] = new MultiChoiceAnswer(
                 Text: pending.Text,
                 Fraction: resolvedFraction,
@@ -871,7 +873,7 @@ public sealed class MultiChoiceBuilder
         bool single,
         int positiveCount,
         decimal positiveWeightTotal,
-        int negativeCount)
+        int flexWrongCount)
     {
         decimal MaybeRound(decimal value)
         {
@@ -894,8 +896,8 @@ public sealed class MultiChoiceBuilder
             case AnswerFractionKind.FlexWrong:
                 if (scoring.WrongAnswerPenalty == WrongAnswerPenaltyMode.EqualSplit)
                 {
-                    Debug.Assert(negativeCount > 0, "FlexWrong requires at least one negative or wrong answer.");
-                    return Math.Max(-100m, MaybeRound(-100m / negativeCount));
+                    Debug.Assert(flexWrongCount > 0, "FlexWrong requires at least one wrong answer.");
+                    return Math.Max(-100m, MaybeRound(-100m / flexWrongCount));
                 }
                 return 0m;
             case AnswerFractionKind.Explicit:

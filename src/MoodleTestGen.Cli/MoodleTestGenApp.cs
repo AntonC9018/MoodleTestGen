@@ -361,6 +361,8 @@ public sealed class MoodleTestGenApp
             TimeSpan? cliDuration = duration is null ? null : TimeSpan.Parse(duration);
             var commandConsole = console ?? throw new InvalidOperationException();
             IDocxPdfConverter? converter = null;
+            Directory.CreateDirectory(output);
+            var batchStagingDirectory = CreateBatchStagingDirectory(output);
             try
             {
                 if (pdf)
@@ -369,6 +371,7 @@ public sealed class MoodleTestGenApp
                         libreOfficePath: state.Configuration["Tools:LibreOfficePath"],
                         cancellationToken: cancellationToken);
                 }
+                var stagedFiles = new List<DocxPdfFile>();
                 foreach (var selectedLanguage in selectedLanguages)
                 {
                     var pipelineBuilder = new PrintExamPipelineBuilder
@@ -402,20 +405,35 @@ public sealed class MoodleTestGenApp
                     var generated = converter is null
                         ? await pipeline.PrintAsync(
                             quiz: model,
-                            outputDirectory: output,
+                            outputDirectory: batchStagingDirectory,
                             cancellationToken: cancellationToken)
                         : await pipeline.PrintAsync(
                             quiz: model,
-                            outputDirectory: output,
+                            outputDirectory: batchStagingDirectory,
                             pdfConverter: converter,
                             cancellationToken: cancellationToken);
-                    foreach (var file in generated)
+                    stagedFiles.AddRange(generated);
+                }
+                var publishedFiles = new List<DocxPdfFile>(stagedFiles.Count);
+                foreach (var stagedFile in stagedFiles)
+                {
+                    var docxFileName = Path.GetFileName(stagedFile.InputPath);
+                    var finalDocxPath = Path.Combine(path1: output, path2: docxFileName);
+                    File.Move(sourceFileName: stagedFile.InputPath, destFileName: finalDocxPath, overwrite: true);
+                    var pdfFileName = Path.GetFileName(stagedFile.OutputPath);
+                    var finalPdfPath = Path.Combine(path1: output, path2: pdfFileName);
+                    if (pdf)
                     {
-                        commandConsole.WriteLine(file.InputPath);
-                        if (pdf)
-                        {
-                            commandConsole.WriteLine(file.OutputPath);
-                        }
+                        File.Move(sourceFileName: stagedFile.OutputPath, destFileName: finalPdfPath, overwrite: true);
+                    }
+                    publishedFiles.Add(new DocxPdfFile(InputPath: finalDocxPath, OutputPath: finalPdfPath));
+                }
+                foreach (var file in publishedFiles)
+                {
+                    commandConsole.WriteLine(file.InputPath);
+                    if (pdf)
+                    {
+                        commandConsole.WriteLine(file.OutputPath);
                     }
                 }
             }
@@ -425,7 +443,27 @@ public sealed class MoodleTestGenApp
                 {
                     await converter.DisposeAsync();
                 }
+                if (Directory.Exists(batchStagingDirectory))
+                {
+                    Directory.Delete(path: batchStagingDirectory, recursive: true);
+                }
             }
+        }
+
+        private static string CreateBatchStagingDirectory(string outputDirectory)
+        {
+            var name = $".print-batch-staging-{Guid.NewGuid():N}";
+            var path = Path.Combine(path1: outputDirectory, path2: name);
+            if (OperatingSystem.IsWindows())
+            {
+                Directory.CreateDirectory(path);
+            }
+            else
+            {
+                var privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+                Directory.CreateDirectory(path: path, unixCreateMode: privateMode);
+            }
+            return path;
         }
 
     }
