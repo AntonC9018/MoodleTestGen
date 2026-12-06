@@ -261,7 +261,7 @@ public sealed class BrowserHelpersTests
             HasBody: hasBody,
             HasNotLoggedInClass: hasNotLoggedInClass,
             CourseId: 2,
-            CourseContextId: 11,
+            CourseContextId: new MoodleContextId(11),
             Language: "en");
 
         Assert.Equal(expected: expectedSignedIn, actual: config.IsSignedIn);
@@ -294,8 +294,72 @@ public sealed class BrowserHelpersTests
         Assert.True(config.HasBody);
         Assert.False(config.HasNotLoggedInClass);
         Assert.Equal(expected: 5, actual: config.CourseId);
-        Assert.Equal(expected: 21, actual: config.CourseContextId);
+        Assert.True(config.CourseContextId.HasValue);
+        Assert.Equal(expected: new MoodleContextId(21), actual: config.CourseContextId.ValueOrThrow);
         Assert.Equal(expected: "en", actual: config.Language);
+    }
+
+    [Theory]
+    [InlineData("""{"hasMoodleConfig":true,"hasConfigUserId":true,"userId":2,"hasSesskey":true,"hasBody":true,"hasNotLoggedInClass":false,"courseId":5,"courseContextId":0,"language":"en"}""")]
+    [InlineData("""{"hasMoodleConfig":true,"hasConfigUserId":true,"userId":2,"hasSesskey":true,"hasBody":true,"hasNotLoggedInClass":false,"courseId":5,"courseContextId":-3,"language":"en"}""")]
+    [InlineData("""{"hasMoodleConfig":true,"hasConfigUserId":true,"userId":2,"hasSesskey":true,"hasBody":true,"hasNotLoggedInClass":false,"courseId":5,"language":"en"}""")]
+    public void PageConfigFromJsonMapsMissingOrNonPositiveCourseContextIdToNull(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+
+        var config = MoodlePageConfig.FromJson(document.RootElement);
+
+        Assert.False(config.CourseContextId.HasValue);
+        Assert.Equal(expected: OptionalMoodleContextId.Null, actual: config.CourseContextId);
+    }
+
+    [Fact]
+    public void PublicValueTypesAndOptionsRejectOutOfRangeValues()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleCourseId(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleCourseId(1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleCourseSection(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleContextId(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleContextId(-5));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleCategoryId(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleQuestionId(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleCourseModuleId(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new QuizTimeLimit(TimeSpan.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new QuizTimeLimit(TimeSpan.FromSeconds(-1)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new QuizTimeLimit(TimeSpan.FromMilliseconds(500)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleWallClockTime(default));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new MoodleWallClockTime(new DateTime(year: 2030, month: 1, day: 1, hour: 9, minute: 0, second: 30)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new QuizAttemptLimit(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new QuizAttemptLimit(QuizAttemptLimit.MaximumFiniteAttempts + 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new QuizMaximumGrade(0m));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new QuizMaximumGrade(-10m));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RandomQuestionCount(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RandomQuestionCount(-2));
+
+        Assert.Throws<ArgumentException>(() => new MoodleConnectionOptions
+        {
+            BaseUrl = new Uri("ftp://moodle.example.edu/"),
+            StorageStatePath = "state.json",
+        });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleConnectionOptions
+        {
+            BaseUrl = new Uri("https://moodle.example.edu/"),
+            StorageStatePath = "state.json",
+            UiTimeout = TimeSpan.Zero,
+        });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleConnectionOptions
+        {
+            BaseUrl = new Uri("https://moodle.example.edu/"),
+            StorageStatePath = "state.json",
+            LongTimeout = TimeSpan.FromSeconds(-1),
+        });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleConnectionOptions
+        {
+            BaseUrl = new Uri("https://moodle.example.edu/"),
+            StorageStatePath = "state.json",
+            InteractiveLoginTimeout = TimeSpan.Zero,
+        });
     }
 
     [Fact]

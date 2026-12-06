@@ -12,7 +12,7 @@ internal readonly record struct MoodlePageConfig(
     bool HasBody,
     bool HasNotLoggedInClass,
     int CourseId,
-    int CourseContextId,
+    OptionalMoodleContextId CourseContextId,
     string Language)
 {
     /// <summary>
@@ -54,6 +54,7 @@ internal readonly record struct MoodlePageConfig(
     public static MoodlePageConfig FromJson(JsonElement config)
     {
         var language = config.GetProperty("language").GetString()!;
+        var courseContextId = ReadOptionalCourseContextId(config);
         return new MoodlePageConfig(
             HasMoodleConfig: config.GetProperty("hasMoodleConfig").GetBoolean(),
             HasConfigUserId: config.GetProperty("hasConfigUserId").GetBoolean(),
@@ -62,8 +63,29 @@ internal readonly record struct MoodlePageConfig(
             HasBody: config.GetProperty("hasBody").GetBoolean(),
             HasNotLoggedInClass: config.GetProperty("hasNotLoggedInClass").GetBoolean(),
             CourseId: config.GetProperty("courseId").GetInt32(),
-            CourseContextId: config.GetProperty("courseContextId").GetInt32(),
+            CourseContextId: courseContextId,
             Language: language);
+    }
+
+    private static OptionalMoodleContextId ReadOptionalCourseContextId(JsonElement config)
+    {
+        if (!config.TryGetProperty("courseContextId", out var property))
+        {
+            return OptionalMoodleContextId.Null;
+        }
+        if (property.ValueKind != JsonValueKind.Number)
+        {
+            return OptionalMoodleContextId.Null;
+        }
+        if (!property.TryGetInt32(out var value))
+        {
+            return OptionalMoodleContextId.Null;
+        }
+        if (value <= 0)
+        {
+            return OptionalMoodleContextId.Null;
+        }
+        return new MoodleContextId(value);
     }
 }
 

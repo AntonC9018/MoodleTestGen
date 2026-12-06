@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using Anton.Utilities.Wrappers;
 
@@ -12,23 +11,37 @@ public readonly partial record struct MoodleCourseId(int Value)
 
     private static int Validate(int value)
     {
-        Debug.Assert(value > 1, "Course ids start at 2; id 1 is the site front page.");
+        if (value <= 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "Course ids start at 2; id 1 is the site front page.");
+        }
         return value;
     }
 }
 
 /// <summary>The database id of a Moodle context.</summary>
-[Wrapper]
+[Wrapper(OptionalType = typeof(OptionalMoodleContextId))]
 public readonly partial record struct MoodleContextId(int Value)
 {
     public int Value { get; } = Validate(Value);
 
     private static int Validate(int value)
     {
-        Debug.Assert(value > 0, "Moodle context ids are positive.");
+        if (value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "Moodle context ids are positive.");
+        }
         return value;
     }
 }
+
+public readonly partial record struct OptionalMoodleContextId;
 
 /// <summary>The database id of a Moodle question bank category.</summary>
 [Wrapper]
@@ -38,7 +51,13 @@ public readonly partial record struct MoodleCategoryId(int Value)
 
     private static int Validate(int value)
     {
-        Debug.Assert(value > 0, "Moodle category ids are positive.");
+        if (value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "Moodle category ids are positive.");
+        }
         return value;
     }
 }
@@ -51,7 +70,13 @@ public readonly partial record struct MoodleQuestionId(int Value)
 
     private static int Validate(int value)
     {
-        Debug.Assert(value > 0, "Moodle question ids are positive.");
+        if (value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "Moodle question ids are positive.");
+        }
         return value;
     }
 }
@@ -66,7 +91,13 @@ public readonly partial record struct MoodleCourseModuleId(int Value)
 
     private static int Validate(int value)
     {
-        Debug.Assert(value > 0, "Moodle course module ids are positive.");
+        if (value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "Moodle course module ids are positive.");
+        }
         return value;
     }
 }
@@ -123,7 +154,13 @@ public readonly partial record struct MoodleCourseSection(int Value)
 
     private static int Validate(int value)
     {
-        Debug.Assert(value >= 0, "Course section numbers start at 0.");
+        if (value < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "Course section numbers start at 0.");
+        }
         return value;
     }
 }

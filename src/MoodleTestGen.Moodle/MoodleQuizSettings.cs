@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Anton.Utilities;
 using Anton.Utilities.Wrappers;
 
@@ -70,7 +69,13 @@ public readonly partial record struct QuizTimeLimit(TimeSpan Value)
 
     private static TimeSpan Validate(TimeSpan value)
     {
-        Debug.Assert(IsValid(value), "A time limit must be positive and a whole number of seconds.");
+        if (!IsValid(value))
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "A time limit must be positive and a whole number of seconds.");
+        }
         return value;
     }
 }
@@ -102,7 +107,13 @@ public readonly partial record struct MoodleWallClockTime(DateTime Value)
 
     private static DateTime Validate(DateTime value)
     {
-        Debug.Assert(IsValid(value), "Moodle date selectors have whole-minute precision.");
+        if (!IsValid(value))
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "Moodle date selectors require a non-default time with whole-minute precision.");
+        }
         return value;
     }
 }
@@ -125,7 +136,13 @@ public readonly partial record struct QuizAttemptLimit(int Value)
 
     private static int Validate(int value)
     {
-        Debug.Assert(IsValid(value), "Moodle offers 0 (unlimited) through 10 attempts.");
+        if (!IsValid(value))
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "Moodle offers 0 (unlimited) through 10 attempts.");
+        }
         return value;
     }
 }
@@ -137,7 +154,13 @@ public readonly partial record struct QuizMaximumGrade(decimal Value)
 
     private static decimal Validate(decimal value)
     {
-        Debug.Assert(value > 0, "A quiz maximum grade must be positive.");
+        if (value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "A quiz maximum grade must be positive.");
+        }
         return value;
     }
 }
@@ -151,7 +174,13 @@ public readonly partial record struct RandomQuestionCount(int Value)
 
     private static int Validate(int value)
     {
-        Debug.Assert(value > 0, "A random question count must be positive.");
+        if (value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "A random question count must be positive.");
+        }
         return value;
     }
 }

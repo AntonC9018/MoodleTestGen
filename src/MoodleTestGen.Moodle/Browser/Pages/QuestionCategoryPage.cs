@@ -27,7 +27,13 @@ internal sealed partial class QuestionCategoryPage(MoodleBrowserSession session)
         {
             throw new MoodleAutomationException(MoodleProblem.CourseMismatch, detail: "");
         }
-        var context = new MoodleContextId(config.CourseContextId);
+        if (!config.CourseContextId.HasValue)
+        {
+            throw new MoodleAutomationException(
+                MoodleProblem.UnexpectedPage,
+                detail: "M.cfg.courseContextId is missing or non-positive.");
+        }
+        var context = config.CourseContextId.ValueOrThrow;
         var course = new MoodleCourse(Id: courseId, Context: context);
         var rows = await ReadRowsAsync();
         var categories = CategoryTree.BuildPaths(rows, context);

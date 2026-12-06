@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace MoodleTestGen.Moodle;
 
 /// <summary>
@@ -14,9 +12,12 @@ public sealed class MoodleConnectionOptions
         get;
         init
         {
-            Debug.Assert(
-                IsValidBaseUrl(value),
-                "The Moodle base URL must be an absolute http(s) URL without query or fragment.");
+            if (!IsValidBaseUrl(value))
+            {
+                throw new ArgumentException(
+                    message: "The Moodle base URL must be an absolute http(s) URL without query or fragment.",
+                    paramName: nameof(value));
+            }
             var root = value.AbsoluteUri.EndsWith('/') ? value : new Uri($"{value.AbsoluteUri}/");
             field = root;
         }
@@ -78,7 +79,13 @@ public sealed class MoodleConnectionOptions
         get;
         init
         {
-            Debug.Assert(value > TimeSpan.Zero, "UI timeout must be positive.");
+            if (value <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(
+                    paramName: nameof(value),
+                    actualValue: value,
+                    message: "UI timeout must be positive.");
+            }
             field = value;
         }
     } = TimeSpan.FromSeconds(15);
@@ -89,7 +96,13 @@ public sealed class MoodleConnectionOptions
         get;
         init
         {
-            Debug.Assert(value > TimeSpan.Zero, "Long timeout must be positive.");
+            if (value <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(
+                    paramName: nameof(value),
+                    actualValue: value,
+                    message: "Long timeout must be positive.");
+            }
             field = value;
         }
     } = TimeSpan.FromSeconds(60);
@@ -100,7 +113,13 @@ public sealed class MoodleConnectionOptions
         get;
         init
         {
-            Debug.Assert(value > TimeSpan.Zero, "Interactive login timeout must be positive.");
+            if (value <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(
+                    paramName: nameof(value),
+                    actualValue: value,
+                    message: "Interactive login timeout must be positive.");
+            }
             field = value;
         }
     } = TimeSpan.FromMinutes(5);
