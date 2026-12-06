@@ -77,4 +77,27 @@ See `samples/MoodleTestGen.Sample/README.md` for every option and
 Runtime settings load from `appsettings.json`, `appsettings.Local.json`, user secrets, environment
 variables prefixed with `MOODLETESTGEN__`, and command-line flags.
 
-Packages target `net10.0`. Licensed under MIT.
+## CI and releasing
+
+GitHub Actions ([ci.yml](.github/workflows/ci.yml)) runs on every pull request and push to `main`.
+It runs the release-guard tests, restores from `nuget.org` only (`build/NuGet.CI.Config`), builds
+and tests the .NET solution and Print JS tests, packs all five NuGet packages, and verifies them in
+an isolated clean consumer with `npm` blocked on `PATH` and zero `node_modules`. On `push` to
+`main`, CI retains the verified `.nupkg` set and its SHA-256 `manifest.json` as a 90-day artifact.
+
+Publishing ([release.yml](.github/workflows/release.yml)) runs when a non-draft GitHub Release with
+tag `v<VersionPrefix>` is published for a commit reachable from `main`. The release workflow checks
+out the trusted guards from `main`, verifies that a successful `main` push CI run produced an
+unmodified artifact matching that exact commit and version, and publishes via NuGet.org OIDC
+Trusted Publishing.
+
+To enable NuGet.org OIDC Trusted Publishing for this repository:
+
+- Configure a Trusted Publishing policy on NuGet.org for repository `AntonC9018/MoodleTestGen`,
+  workflow file `release.yml`, and GitHub Environment `release`.
+- Create the `release` GitHub Environment and set the `NUGET_USER` repository or environment
+  variable to the NuGet.org account username.
+
+Packages target `net10.0`. Licensed under MIT (`MoodleTestGen.Print` uses `MIT AND ISC AND Zlib`
+for its bundled JavaScript dependencies; see `src/MoodleTestGen.Print/THIRD-PARTY-NOTICES.txt` and
+`src/MoodleTestGen.Print/PROVENANCE.md`).

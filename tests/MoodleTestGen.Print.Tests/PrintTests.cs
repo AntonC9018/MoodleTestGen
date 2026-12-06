@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Xml.Linq;
 using MoodleTestGen;
@@ -424,14 +425,11 @@ public sealed class PrintTests
         }
     }
 
-    [Fact]
+    [SofficeFact]
     public async Task LibreOfficeCanConvertSyntheticTemplateToPdf()
     {
         var soffice = FindExecutable(name: "soffice");
-        if (soffice is null)
-        {
-            throw Xunit.Sdk.SkipException.ForSkip("soffice is not on PATH.");
-        }
+        Debug.Assert(soffice is not null, "SofficeFact skips when soffice is not on PATH.");
         var directoryName = $"print-pdf-{Guid.NewGuid():N}";
         var directory = Path.Combine(path1: Path.GetTempPath(), path2: directoryName);
         Directory.CreateDirectory(path: directory);
@@ -468,14 +466,11 @@ public sealed class PrintTests
         }
     }
 
-    [Fact]
+    [SofficeFact]
     public async Task LibreOfficeConvertsInputsSharingABaseName()
     {
         var soffice = FindExecutable(name: "soffice");
-        if (soffice is null)
-        {
-            throw Xunit.Sdk.SkipException.ForSkip("soffice is not on PATH.");
-        }
+        Debug.Assert(soffice is not null, "SofficeFact skips when soffice is not on PATH.");
         var directoryName = $"print-collision-{Guid.NewGuid():N}";
         var directory = Path.Combine(path1: Path.GetTempPath(), path2: directoryName);
         var firstDirectory = Path.Combine(path1: directory, path2: "first");
@@ -562,7 +557,7 @@ public sealed class PrintTests
         }
     }
 
-    private static string? FindExecutable(string name)
+    internal static string? FindExecutable(string name)
     {
         var path = Environment.GetEnvironmentVariable("PATH") ?? "";
         foreach (var directory in path.Split(Path.PathSeparator))
@@ -634,5 +629,16 @@ public sealed class PrintTests
             });
         });
         return builder.Build("Synthetic quiz");
+    }
+}
+
+public sealed class SofficeFactAttribute : FactAttribute
+{
+    public SofficeFactAttribute()
+    {
+        if (PrintTests.FindExecutable(name: "soffice") is null)
+        {
+            Skip = "soffice is not on PATH.";
+        }
     }
 }
