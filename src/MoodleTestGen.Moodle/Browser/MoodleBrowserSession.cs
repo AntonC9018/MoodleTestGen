@@ -49,12 +49,19 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
 
     private float LongTimeoutMilliseconds => (float) Options.LongTimeout.TotalMilliseconds;
 
-    public static async Task<MoodleBrowserSession> OpenAsync(MoodleConnectionOptions options)
+    public static async Task<MoodleBrowserSession> OpenAsync(
+        MoodleConnectionOptions options,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var playwright = await Playwright.CreateAsync();
+        IBrowser? browser = null;
+        IBrowserContext? context = null;
         try
         {
-            var browser = await LaunchAsync(playwright, options);
+            cancellationToken.ThrowIfCancellationRequested();
+            browser = await LaunchAsync(playwright, options);
+            cancellationToken.ThrowIfCancellationRequested();
             var storageStatePath = File.Exists(options.StorageStatePath) ? options.StorageStatePath : null;
             var viewport = new ViewportSize
             {
@@ -67,9 +74,10 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
                 StorageStatePath = storageStatePath,
                 ViewportSize = viewport,
             };
-            var context = await browser.NewContextAsync(contextOptions);
+            context = await browser.NewContextAsync(contextOptions);
             context.SetDefaultTimeout((float) options.UiTimeout.TotalMilliseconds);
             context.SetDefaultNavigationTimeout((float) options.LongTimeout.TotalMilliseconds);
+            cancellationToken.ThrowIfCancellationRequested();
             var page = await context.NewPageAsync();
             return new MoodleBrowserSession(
                 options: options,
@@ -80,7 +88,7 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
         }
         catch
         {
-            playwright.Dispose();
+            await DisposeResourcesAsync(context: context, browser: browser, playwright: playwright);
             throw;
         }
     }
@@ -193,7 +201,7 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
 
     public async Task ExpectPageAsync(string expectedPageId)
     {
-        if (expectedPageId != MoodleSelectors.PageIds.Login && IsLoginUrl(Page.Url))
+        if (expectedPageId != MoodleSelectors.PageIds.Login && IsSessionExpiredUrl(Page.Url))
         {
             throw new MoodleAutomationException(MoodleProblem.SessionExpired, detail: "");
         }
@@ -215,7 +223,51 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
     public bool IsLoginUrl(string url)
     {
         var loginUrl = new Uri(Options.BaseUrl, MoodleUrls.Login);
-        return url.StartsWith(loginUrl.GetLeftPart(UriPartial.Path), StringComparison.OrdinalIgnoreCase);
+        var loginPath = loginUrl.GetLeftPart(UriPartial.Path);
+        return url.StartsWith(loginPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public bool IsSessionExpiredUrl(string url)
+    {
+        if (IsLoginUrl(url))
+        {
+            return true;
+        }
+        if (!IsSameOrigin(url))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    public bool IsSameOrigin(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var current))
+        {
+            return false;
+        }
+        if (!IsSameOrigin(baseUrl: Options.BaseUrl, currentUrl: current))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    internal static bool IsSameOrigin(Uri baseUrl, Uri currentUrl)
+    {
+        if (!string.Equals(baseUrl.Scheme, currentUrl.Scheme, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (!string.Equals(baseUrl.Host, currentUrl.Host, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (baseUrl.Port != currentUrl.Port)
+        {
+            return false;
+        }
+        return true;
     }
 
     public async Task<MoodlePageConfig> ReadConfigAsync()
@@ -232,7 +284,7 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
 
     public async Task<bool> IsSignedInAsync()
     {
-        if (IsLoginUrl(Page.Url))
+        if (IsSessionExpiredUrl(Page.Url))
         {
             return false;
         }
@@ -337,10 +389,36 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
         return true;
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        await _context.DisposeAsync();
-        await _browser.DisposeAsync();
-        _playwright.Dispose();
+        return DisposeResourcesAsync(context: _context, browser: _browser, playwright: _playwright);
+    }
+
+    private static async ValueTask DisposeResourcesAsync(
+        IBrowserContext? context,
+        IBrowser? browser,
+        IPlaywright playwright)
+    {
+        try
+        {
+            if (context is not null)
+            {
+                await context.DisposeAsync();
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (browser is not null)
+                {
+                    await browser.DisposeAsync();
+                }
+            }
+            finally
+            {
+                playwright.Dispose();
+            }
+        }
     }
 }

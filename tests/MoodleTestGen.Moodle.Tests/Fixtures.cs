@@ -87,13 +87,22 @@ internal sealed class Fixtures
         return categoryRef;
     }
 
-    public MoodleQuestionId Question(MoodleCategoryRef category, string name, string idNumber = "")
+    public MoodleQuestionId Question(
+        MoodleCategoryRef category,
+        string name,
+        string idNumber = "",
+        bool isHidden = false)
     {
         var id = new MoodleQuestionId(NextId());
         var optionalIdNumber = idNumber.Length == 0
             ? OptionalQuestionId.Null
             : OptionalQuestionId.Some(new QuestionId(idNumber));
-        _questions.Add(new ExistingQuestion(Id: id, Name: name, IdNumber: optionalIdNumber, Category: category));
+        _questions.Add(new ExistingQuestion(
+            Id: id,
+            Name: name,
+            IdNumber: optionalIdNumber,
+            Category: category,
+            IsHidden: isHidden));
         return id;
     }
 

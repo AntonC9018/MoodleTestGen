@@ -63,7 +63,7 @@ public static class ApplyPlanner
         }
 
         var categoriesToCreate = CategoriesToCreate(questions, existingPaths);
-        var blockers = Blockers(request, conflicts, questions);
+        var blockers = Blockers(request, snapshot, conflicts, questions);
         return new ApplyPlan
         {
             Request = request,
@@ -170,7 +170,8 @@ public static class ApplyPlanner
                 }
                 var existingPath = categoryPaths[duplicate.Category];
                 var idNumber = question.IdNumber.Value.Value;
-                var existingQuestion = $"question {duplicate.Id.Value} '{duplicate.Name}' in '{existingPath.Value}'";
+                var hiddenSuffix = duplicate.IsHidden ? " [hidden]" : "";
+                var existingQuestion = $"question {duplicate.Id.Value} '{duplicate.Name}'{hiddenSuffix} in '{existingPath.Value}'";
                 var description = $"{question.Name} ({idNumber}) matches {existingQuestion}";
                 duplicates.Add(description);
                 if (skipDuplicates)
@@ -253,6 +254,7 @@ public static class ApplyPlanner
 
     private static List<ApplyBlocker> Blockers(
         MoodleApplyRequest request,
+        PreflightSnapshot snapshot,
         List<DetectedConflict> conflicts,
         List<PlannedQuestion> questions)
     {
@@ -266,6 +268,20 @@ public static class ApplyPlanner
             blockers.Add(new ApplyBlocker(
                 Kind: ApplyBlockerKind.ConflictAborted,
                 Message: $"{conflict.Kind} conflict is resolved with Abort."));
+        }
+        var existingById = snapshot.Questions.ToDictionary(
+            keySelector: question => question.Id,
+            elementSelector: question => question);
+        foreach (var planned in questions.Where(question => !question.IsImported))
+        {
+            var existing = existingById[planned.ExistingQuestion.ValueOrThrow];
+            if (!existing.IsHidden)
+            {
+                continue;
+            }
+            blockers.Add(new ApplyBlocker(
+                Kind: ApplyBlockerKind.HiddenQuestionCannotBeReused,
+                Message: $"Existing question {existing.Id.Value} '{existing.Name}' is hidden and cannot be reused in a quiz."));
         }
         if (questions.Count == 0)
         {

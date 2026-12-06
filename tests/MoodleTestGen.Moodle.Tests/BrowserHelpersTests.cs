@@ -109,6 +109,65 @@ public sealed class BrowserHelpersTests
         Assert.Equal(expected: "https://moodle.example.edu/moodle/", actual: options.BaseUrl.AbsoluteUri);
     }
 
+    [Theory]
+    [InlineData(1, new[] { 1 })]
+    [InlineData(7, new[] { 7 })]
+    [InlineData(10, new[] { 10 })]
+    [InlineData(12, new[] { 10, 2 })]
+    [InlineData(15, new[] { 10, 5 })]
+    [InlineData(23, new[] { 20, 3 })]
+    [InlineData(25, new[] { 20, 5 })]
+    [InlineData(100, new[] { 100 })]
+    [InlineData(135, new[] { 100, 30, 5 })]
+    public void SplitRandomCountUsesOnlyValidDropdownChunks(int total, int[] expected)
+    {
+        var chunks = QuizEditPage.SplitRandomCount(total);
+
+        Assert.Equal(expected: expected, actual: chunks);
+        Assert.Equal(expected: total, actual: chunks.Sum());
+    }
+
+    [Theory]
+    [InlineData("https://moodle.example.edu/course/view.php?id=2", true)]
+    [InlineData("https://moodle.example.edu:443/mod/quiz/edit.php?cmid=3", true)]
+    [InlineData("https://sso.example.edu/login", false)]
+    [InlineData("http://moodle.example.edu/course/view.php?id=2", false)]
+    [InlineData("https://moodle.example.edu:8443/course/view.php?id=2", false)]
+    public void IsSameOriginDetectsOffOriginRedirects(string currentUrl, bool sameOrigin)
+    {
+        var baseUrl = new Uri("https://moodle.example.edu/moodle/");
+        var actual = MoodleBrowserSession.IsSameOrigin(baseUrl: baseUrl, currentUrl: new Uri(currentUrl));
+
+        Assert.Equal(expected: sameOrigin, actual: actual);
+    }
+
+    [Fact]
+    public void ResolveTargetCategoriesIgnoresUnrelatedDuplicatesAndRejectsAmbiguousTargets()
+    {
+        var context = new MoodleContextId(11);
+        ExistingCategory Category(int id, string path)
+        {
+            var categoryRef = new MoodleCategoryRef(Category: new MoodleCategoryId(id), Context: context);
+            return new ExistingCategory(Ref: categoryRef, Path: new FullCategoryPath(path));
+        }
+
+        var categories = new[]
+        {
+            Category(id: 2, path: "Quiz/Set1"),
+            Category(id: 3, path: "Other/Dup"),
+            Category(id: 4, path: "other/dup"),
+            Category(id: 5, path: "Ambiguous"),
+            Category(id: 6, path: "ambiguous"),
+        };
+
+        var resolved = MoodleQuizApplier.ResolveTargetCategories(categories, [new FullCategoryPath("Quiz/Set1")]);
+        Assert.Equal(expected: 2, actual: resolved["Quiz/Set1"].Category.Value);
+
+        var error = Assert.Throws<MoodleAutomationException>(() =>
+            MoodleQuizApplier.ResolveTargetCategories(categories, [new FullCategoryPath("Ambiguous")]));
+        Assert.Equal(expected: MoodleProblem.AmbiguousCategory, actual: error.Problem);
+    }
+
     [Fact]
     public void ApplyExceptionExplainsWhetherMoodleMayHaveChanged()
     {

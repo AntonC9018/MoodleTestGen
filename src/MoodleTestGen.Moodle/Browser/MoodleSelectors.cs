@@ -30,7 +30,7 @@ internal static class MoodleSelectors
         public const string PendingJsScript = "() => Array.from(window.M?.util?.pending_js ?? [], String)";
 
         /// <summary>The "Expand all" link of a moodleform with collapsible sections (lib/formslib.php).</summary>
-        public const string ExpandAll = "a.collapseexpand[aria-expanded=\"false\"]";
+        public const string ExpandAll = "form.mform a.collapseexpand[aria-expanded=\"false\"]";
 
         /// <summary>lib/outputrenderers.php, <c>fatal_error()</c>.</summary>
         public const string FatalError = "[data-rel=\"fatalerror\"]";
@@ -69,13 +69,24 @@ internal static class MoodleSelectors
     /// <summary>mod/quiz/index.php: one row per quiz in the course.</summary>
     internal static class QuizIndex
     {
-        public const string QuizLinks = "#region-main table a[href*=\"view.php?id=\"]";
+        public const string QuizLinks =
+            "#region-main table a[href^=\"view.php?id=\"], #region-main table a[href*=\"/mod/quiz/view.php?id=\"]";
 
         public const string ReadLinksScript = """
-            (links) => links.map(link => ({
-                cmid: Number(new URL(link.href, document.baseURI).searchParams.get('id')),
-                title: link.textContent.replace(/\s+/g, ' ').trim(),
-            }))
+            (links) => links.flatMap(link => {
+                const url = new URL(link.href, document.baseURI);
+                if (!url.pathname.endsWith('/mod/quiz/view.php')) {
+                    return [];
+                }
+                const id = Number(url.searchParams.get('id'));
+                if (!Number.isInteger(id) || id <= 0) {
+                    return [];
+                }
+                return [{
+                    cmid: id,
+                    title: link.textContent.replace(/\s+/g, ' ').trim(),
+                }];
+            })
             """;
     }
 
@@ -129,7 +140,8 @@ internal static class MoodleSelectors
 
         /// <summary>
         /// Reads every row: id from <c>checkq{id}</c>, name from the in-place editable value or label,
-        /// and idnumber from the badge next to it (question_name_idnumber_tags_column.php).
+        /// idnumber from the non-tag badge next to it (question_name_idnumber_tags_column.php), and
+        /// hidden status from the row's <c>dimmed_text</c> class (question/classes/local/bank/view.php).
         /// </summary>
         public const string ReadRowsScript = """
             (rows) => rows.flatMap(row => {
@@ -146,9 +158,11 @@ internal static class MoodleSelectors
                     label?.querySelectorAll('.accesshide, .badge').forEach(element => element.remove());
                     name = (label?.textContent ?? '').replace(/\s+/g, ' ').trim();
                 }
-                const badge = cell.querySelector('.badge');
+                const badge = Array.from(cell.querySelectorAll('span.badge'))
+                    .find(element => !element.closest('.tag_list'));
                 const idNumber = badge ? badge.textContent.trim() : '';
-                return [{ id, name, idNumber }];
+                const isHidden = row.classList.contains('dimmed_text');
+                return [{ id, name, idNumber, isHidden }];
             })
             """;
     }

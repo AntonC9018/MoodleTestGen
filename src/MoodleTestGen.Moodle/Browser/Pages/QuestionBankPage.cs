@@ -29,10 +29,12 @@ internal sealed class QuestionBankPage(MoodleBrowserSession session)
             : OptionalQuestionId.Some(new QuestionId(idNumber));
         var id = new MoodleQuestionId(question.GetProperty("id").GetInt32());
         var name = question.GetProperty("name").GetString()!;
+        var isHidden = question.GetProperty("isHidden").GetBoolean();
         return new ExistingQuestion(
             Id: id,
             Name: name,
             IdNumber: optionalIdNumber,
-            Category: category);
+            Category: category,
+            IsHidden: isHidden);
     }
 }

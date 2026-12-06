@@ -14,8 +14,9 @@ internal sealed class LoginPage(MoodleBrowserSession session)
 
     private IPage Page => session.Page;
 
-    public async Task EnsureSignedInAsync()
+    public async Task EnsureSignedInAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         await session.NavigateAsync(MoodleUrls.Dashboard);
         if (await session.IsSignedInAsync())
         {
@@ -28,13 +29,13 @@ internal sealed class LoginPage(MoodleBrowserSession session)
         }
         else if (options.Headed)
         {
-            await WaitForInteractiveSignInAsync(options.Username);
+            await WaitForInteractiveSignInAsync(options.Username, cancellationToken);
         }
         else
         {
             throw new MoodleAutomationException(MoodleProblem.NotSignedIn, detail: "");
         }
-        await session.SaveStorageStateAsync();
+        await session.SaveStorageStateAsync(cancellationToken);
     }
 
     private async Task SignInWithPasswordAsync(string username, string password)
@@ -55,8 +56,9 @@ internal sealed class LoginPage(MoodleBrowserSession session)
     }
 
     /// <summary>Lets the user sign in by hand, including through SSO pages on other hosts.</summary>
-    private async Task WaitForInteractiveSignInAsync(string username)
+    private async Task WaitForInteractiveSignInAsync(string username, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         await session.NavigateAsync(MoodleUrls.Login);
         var usernameField = Page.Locator(Selectors.Username);
         if (username.Length > 0 && await usernameField.CountAsync() > 0)
@@ -69,7 +71,8 @@ internal sealed class LoginPage(MoodleBrowserSession session)
             Timeout = (float) session.Options.InteractiveLoginTimeout.TotalMilliseconds,
             PollingInterval = 500,
         };
-        await Page.WaitForFunctionAsync(SignedInScript, arg: origin, options);
+        var waitTask = Page.WaitForFunctionAsync(SignedInScript, arg: origin, options);
+        await waitTask.WaitAsync(cancellationToken);
         await session.WaitForSettledAsync();
     }
 }

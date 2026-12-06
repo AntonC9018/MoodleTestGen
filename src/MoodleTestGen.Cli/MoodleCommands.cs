@@ -75,7 +75,10 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
     [Command(
         "apply",
         Description = "Import a quiz's questions into a Moodle course and create a new Moodle Quiz.")]
-    public async Task<int> Apply(MoodleApplyArguments arguments, IConsole console)
+    public async Task<int> Apply(
+        MoodleApplyArguments arguments,
+        IConsole console,
+        CancellationToken cancellationToken = default)
     {
         var errors = new List<string>();
         var requests = CreateRequests(arguments, errors);
@@ -90,12 +93,17 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         }
         try
         {
-            await using var applier = await MoodleQuizApplier.ConnectAsync(options);
-            return await PlanAndApplyAsync(applier, requests, arguments.DryRun, console);
+            await using var applier = await MoodleQuizApplier.ConnectAsync(options, cancellationToken);
+            return await PlanAndApplyAsync(applier, requests, arguments.DryRun, console, cancellationToken);
         }
         catch (MoodleApplyException exception)
         {
             console.Error.WriteLine(exception.Message);
+            return FailureExitCode;
+        }
+        catch (OperationCanceledException)
+        {
+            console.Error.WriteLine("Operation canceled.");
             return FailureExitCode;
         }
     }
@@ -104,12 +112,13 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         MoodleQuizApplier applier,
         IReadOnlyList<MoodleApplyRequest> requests,
         bool dryRun,
-        IConsole console)
+        IConsole console,
+        CancellationToken cancellationToken)
     {
         var plans = new List<ApplyPlan>();
         foreach (var request in requests)
         {
-            var plan = await applier.PlanAsync(request);
+            var plan = await applier.PlanAsync(request, cancellationToken);
             console.Out.WriteLine(ApplyPlanReport.Render(plan));
             plans.Add(plan);
         }
@@ -125,7 +134,7 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         }
         foreach (var plan in plans)
         {
-            var result = await applier.ApplyAsync(plan);
+            var result = await applier.ApplyAsync(plan, cancellationToken);
             var questions = $"{result.ImportedQuestions} imported, {result.ReusedQuestions} reused";
             var summary = $"Created Moodle Quiz '{result.QuizTitle}' with {result.QuizSlots} slot(s) ({questions})";
             console.Out.WriteLine($"{summary}: {result.QuizUrl}");

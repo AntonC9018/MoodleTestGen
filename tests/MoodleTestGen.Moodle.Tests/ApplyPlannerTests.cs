@@ -242,6 +242,25 @@ public sealed class ApplyPlannerTests
     }
 
     [Fact]
+    public void HiddenDuplicateQuestionIsBlockedOnSkip()
+    {
+        var quiz = Fixtures.CreateQuiz(questionsPerSet: 2);
+        var questions = quiz.QuestionSets[0].Questions;
+        var moodle = new Fixtures();
+        var category = moodle.Category("Quiz");
+        moodle.Question(category, name: questions[0].Name, idNumber: questions[0].IdNumber.Value.Value, isHidden: true);
+        moodle.Question(category, name: questions[1].Name, idNumber: questions[1].IdNumber.Value.Value, isHidden: false);
+        var policy = Fixtures.Policy(category: ConflictResolution.CreateNew, duplicates: ConflictResolution.Skip);
+
+        var plan = ApplyPlanner.Plan(Fixtures.Request(quiz, policy), moodle.Snapshot());
+
+        Assert.False(plan.IsReady);
+        var blocker = Assert.Single(plan.Blockers);
+        Assert.Equal(expected: ApplyBlockerKind.HiddenQuestionCannotBeReused, actual: blocker.Kind);
+        Assert.Contains(expectedSubstring: questions[0].Name, actualString: blocker.Message);
+    }
+
+    [Fact]
     public void ReportListsStatusConflictsAndResolutions()
     {
         var quiz = Fixtures.CreateQuiz();

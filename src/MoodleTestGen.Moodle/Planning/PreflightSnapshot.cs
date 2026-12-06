@@ -20,7 +20,8 @@ public sealed record ExistingQuestion(
     MoodleQuestionId Id,
     string Name,
     OptionalQuestionId IdNumber,
-    MoodleCategoryRef Category);
+    MoodleCategoryRef Category,
+    bool IsHidden = false);
 
 /// <summary>A Moodle Quiz activity in the course.</summary>
 public sealed record ExistingQuiz(MoodleCourseModuleId Id, string Title, QuizEditability Editability);

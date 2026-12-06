@@ -68,6 +68,8 @@ public enum ApplyBlockerKind
     ConflictAborted,
     InvalidSettings,
     EmptyQuiz,
+    /// <summary>A duplicate question resolved with Skip is hidden, so Moodle's quiz-bank dialog will not offer it.</summary>
+    HiddenQuestionCannotBeReused,
     /// <summary>Random selection only draws from the new categories, so it cannot reuse skipped questions.</summary>
     RandomSelectionWithReusedQuestions,
     NotEnoughQuestionsForRandomSelection,
