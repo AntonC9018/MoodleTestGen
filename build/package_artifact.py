@@ -331,6 +331,22 @@ def _create_blocked_npm_stubs(directory):
     return stub_dir
 
 
+def build_consumer_nuget_config(feed):
+    config = ET.Element("configuration")
+    sources = ET.SubElement(config, "packageSources")
+    ET.SubElement(sources, "clear")
+    ET.SubElement(sources, "add", key="tested-packages", value=str(feed))
+    ET.SubElement(sources, "add", key="nuget.org", value="https://api.nuget.org/v3/index.json")
+
+    mapping = ET.SubElement(config, "packageSourceMapping")
+    tested_source = ET.SubElement(mapping, "packageSource", key="tested-packages")
+    for package_id, _ in PACKAGES:
+        ET.SubElement(tested_source, "package", pattern=package_id)
+    nuget_source = ET.SubElement(mapping, "packageSource", key="nuget.org")
+    ET.SubElement(nuget_source, "package", pattern="*")
+    return config
+
+
 def smoke_test(packages_by_id, versions_by_id, expected_bundle_sha256):
     with tempfile.TemporaryDirectory(prefix="moodletestgen-package-") as directory:
         consumer = Path(directory)
@@ -551,11 +567,7 @@ finally
 """
         (consumer / "Program.cs").write_text(program, encoding="utf-8")
 
-        config = ET.Element("configuration")
-        sources = ET.SubElement(config, "packageSources")
-        ET.SubElement(sources, "clear")
-        ET.SubElement(sources, "add", key="tested-packages", value=str(feed))
-        ET.SubElement(sources, "add", key="nuget.org", value="https://api.nuget.org/v3/index.json")
+        config = build_consumer_nuget_config(feed)
         ET.ElementTree(config).write(consumer / "NuGet.Config", encoding="utf-8")
 
         env = dict(os.environ)

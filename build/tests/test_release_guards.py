@@ -26,6 +26,7 @@ from package_artifact import (
     PROPS_PATH,
     REPOSITORY_FULL_NAME,
     REPOSITORY_URL,
+    build_consumer_nuget_config,
     package_metadata,
     parse_print_provenance,
     required_package_files,
@@ -578,6 +579,23 @@ class ReleaseGuardTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "Packed THIRD-PARTY-NOTICES.txt differs"):
                 verify_print_package_provenance(drifted_notices_pkg, repo_root)
+
+    def test_consumer_nuget_config_maps_tested_packages_exclusively_to_local_feed(self):
+        config = build_consumer_nuget_config(Path("/tmp/tested-feed"))
+        sources = {
+            elem.get("key"): elem.get("value")
+            for elem in config.findall("./packageSources/add")
+        }
+        self.assertEqual(
+            {"tested-packages": "/tmp/tested-feed", "nuget.org": "https://api.nuget.org/v3/index.json"},
+            sources,
+        )
+        mapping = {
+            source.get("key"): [pkg.get("pattern") for pkg in source.findall("./package")]
+            for source in config.findall("./packageSourceMapping/packageSource")
+        }
+        expected_ids = [package_id for package_id, _ in PACKAGES]
+        self.assertEqual({"tested-packages": expected_ids, "nuget.org": ["*"]}, mapping)
 
 
 if __name__ == "__main__":
