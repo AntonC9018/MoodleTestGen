@@ -1,4 +1,6 @@
+using System.Globalization;
 using Anton.Utilities;
+using MoodleTestGen.Cli;
 using MoodleTestGen.Moodle.Browser;
 
 namespace MoodleTestGen.Moodle.IntegrationTests;
@@ -18,19 +20,55 @@ public sealed class MoodleApplyTests
     public async Task DryRunPlansWithoutChangingMoodle()
     {
         using var directory = new TestDirectory();
-        await using var applier = await MoodleQuizApplier.ConnectAsync(MoodleDockerEnvironment.Options(directory));
-        var request = CreateRequest(UniqueName("DryRun"), setCount: 2, questionsPerSet: 2);
+        var options = MoodleDockerEnvironment.Options(directory);
+        var name = UniqueName("DryRun");
+        var request = CreateRequest(name, setCount: 2, questionsPerSet: 2);
 
-        var plan = await applier.PlanAsync(request);
-        var report = ApplyPlanReport.Render(plan);
-        var again = await applier.PlanAsync(request);
+        await using var applier = await MoodleQuizApplier.ConnectAsync(options);
+        var before = await applier.PlanAsync(request);
+        Assert.True(before.IsReady, ApplyPlanReport.Render(before));
 
-        Assert.True(plan.IsReady, report);
-        Assert.Empty(plan.Conflicts);
-        Assert.Equal(expected: 4, actual: plan.ImportCount);
-        Assert.Contains(plan.CategoriesToCreate, category => category.Path.Value == request.Quiz.XmlOptions.BaseCategory.Value);
-        Assert.Equal(expected: plan.Snapshot.Categories.Count, actual: again.Snapshot.Categories.Count);
-        Assert.Equal(expected: plan.Snapshot.Quizzes.Count, actual: again.Snapshot.Quizzes.Count);
+        var cliEnvironment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Moodle:BaseUrl"] = options.BaseUrl.AbsoluteUri,
+            ["Moodle:CourseId"] = null,
+            ["Moodle:Username"] = options.Username,
+            ["Moodle:Password"] = options.Password,
+            ["Moodle:StorageStatePath"] = options.StorageStatePath,
+            ["Moodle:DiagnosticsDirectory"] = options.DiagnosticsDirectory,
+            ["Moodle:BrowserExecutablePath"] = options.BrowserExecutablePath,
+        };
+        string[] arguments =
+        [
+            "moodle",
+            "apply",
+            name,
+            "--course",
+            request.CourseId.Value.ToString(CultureInfo.InvariantCulture),
+            "--dry-run",
+        ];
+        var app = MoodleTestGenApp.CreateBuilder(
+            args: arguments,
+            driverAssembly: typeof(MoodleApplyTests).Assembly,
+            contentRoot: directory.Path,
+            environment: cliEnvironment);
+        app.AddQuiz(name, builder => ConfigureQuiz(builder, name, setCount: 2, questionsPerSet: 2));
+
+        var (exitCode, stdout, stderr) = await CaptureConsoleAsync(app.RunAsync);
+
+        Assert.Equal(expected: MoodleCommands.SuccessExitCode, actual: exitCode);
+        Assert.Equal(expected: "", actual: stderr);
+        Assert.Contains(expectedSubstring: $"Moodle apply plan for quiz '{name}'", actualString: stdout);
+        Assert.Contains(expectedSubstring: "Questions: 4 to import, 0 to reuse", actualString: stdout);
+        Assert.Contains(expectedSubstring: $"Base category: {name}", actualString: stdout);
+        Assert.Contains(expectedSubstring: "Dry run: nothing was changed.", actualString: stdout);
+
+        var after = await applier.PlanAsync(request);
+        Assert.True(after.IsReady, ApplyPlanReport.Render(after));
+        Assert.Empty(after.Conflicts);
+        Assert.Equal(expected: 4, actual: after.ImportCount);
+        Assert.Equal(expected: before.Snapshot.Categories.Count, actual: after.Snapshot.Categories.Count);
+        Assert.Equal(expected: before.Snapshot.Quizzes.Count, actual: after.Snapshot.Quizzes.Count);
     }
 
     [MoodleDockerFact]
@@ -164,6 +202,24 @@ public sealed class MoodleApplyTests
         bool subcategories = false)
     {
         var builder = new QuizBuilder();
+        ConfigureQuiz(builder, name, setCount: setCount, questionsPerSet: questionsPerSet, subcategories: subcategories);
+        var quiz = builder.Build(name);
+        return new MoodleApplyRequest
+        {
+            Quiz = quiz,
+            Language = Language.En,
+            CourseId = MoodleDockerEnvironment.CourseId,
+            QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, Language.En),
+        };
+    }
+
+    private static void ConfigureQuiz(
+        QuizBuilder builder,
+        string name,
+        int setCount,
+        int questionsPerSet,
+        bool subcategories = false)
+    {
         builder.Languages(Language.En);
         builder.XmlOptions(options =>
         {
@@ -185,14 +241,26 @@ public sealed class MoodleApplyTests
                 }
             });
         }
-        var quiz = builder.Build(name);
-        return new MoodleApplyRequest
+    }
+
+    private static async Task<(int ExitCode, string StdOut, string StdErr)> CaptureConsoleAsync(Func<Task<int>> action)
+    {
+        var originalOut = Console.Out;
+        var originalError = Console.Error;
+        using var stdout = new StringWriter(CultureInfo.InvariantCulture);
+        using var stderr = new StringWriter(CultureInfo.InvariantCulture);
+        Console.SetOut(stdout);
+        Console.SetError(stderr);
+        try
         {
-            Quiz = quiz,
-            Language = Language.En,
-            CourseId = MoodleDockerEnvironment.CourseId,
-            QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, Language.En),
-        };
+            var exitCode = await action();
+            return (exitCode, stdout.ToString(), stderr.ToString());
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+            Console.SetError(originalError);
+        }
     }
 
     private static void AddSumQuestion(QuestionSetBuilder questions, int first, int second)
