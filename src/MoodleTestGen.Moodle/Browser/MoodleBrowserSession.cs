@@ -5,11 +5,67 @@ namespace MoodleTestGen.Moodle.Browser;
 
 /// <summary><c>M.cfg</c> of the current page. The sesskey itself is never read into .NET.</summary>
 internal readonly record struct MoodlePageConfig(
+    bool HasMoodleConfig,
+    bool HasConfigUserId,
     int UserId,
     bool HasSesskey,
+    bool HasBody,
+    bool HasNotLoggedInClass,
     int CourseId,
     int CourseContextId,
-    string Language);
+    string Language)
+{
+    /// <summary>
+    /// Moodle 4.3+ populates <c>M.cfg.userId</c>; 4.1 to 4.2 omit it and add <c>notloggedin</c> to
+    /// <c>&lt;body&gt;</c> when anonymous (<c>lib/pagelib.php</c>).
+    /// </summary>
+    public bool IsSignedIn
+    {
+        get
+        {
+            if (!HasMoodleConfig)
+            {
+                return false;
+            }
+            if (!HasSesskey)
+            {
+                return false;
+            }
+            if (HasConfigUserId)
+            {
+                if (UserId <= 0)
+                {
+                    return false;
+                }
+                return true;
+            }
+            if (!HasBody)
+            {
+                return false;
+            }
+            if (HasNotLoggedInClass)
+            {
+                return false;
+            }
+            return true;
+        }
+    }
+
+    public static MoodlePageConfig FromJson(JsonElement config)
+    {
+        var language = config.GetProperty("language").GetString()!;
+        return new MoodlePageConfig(
+            HasMoodleConfig: config.GetProperty("hasMoodleConfig").GetBoolean(),
+            HasConfigUserId: config.GetProperty("hasConfigUserId").GetBoolean(),
+            UserId: config.GetProperty("userId").GetInt32(),
+            HasSesskey: config.GetProperty("hasSesskey").GetBoolean(),
+            HasBody: config.GetProperty("hasBody").GetBoolean(),
+            HasNotLoggedInClass: config.GetProperty("hasNotLoggedInClass").GetBoolean(),
+            CourseId: config.GetProperty("courseId").GetInt32(),
+            CourseContextId: config.GetProperty("courseContextId").GetInt32(),
+            Language: language);
+    }
+}
 
 /// <summary>
 /// One signed-in browser page plus the navigation rules every page object relies on: each
@@ -273,13 +329,7 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
     public async Task<MoodlePageConfig> ReadConfigAsync()
     {
         var config = await Page.EvaluateAsync<JsonElement>(MoodleSelectors.Page.ReadConfigScript);
-        var language = config.GetProperty("language").GetString()!;
-        return new MoodlePageConfig(
-            UserId: config.GetProperty("userId").GetInt32(),
-            HasSesskey: config.GetProperty("hasSesskey").GetBoolean(),
-            CourseId: config.GetProperty("courseId").GetInt32(),
-            CourseContextId: config.GetProperty("courseContextId").GetInt32(),
-            Language: language);
+        return MoodlePageConfig.FromJson(config);
     }
 
     public async Task<bool> IsSignedInAsync()
@@ -289,11 +339,7 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
             return false;
         }
         var config = await ReadConfigAsync();
-        if (config.UserId <= 0)
-        {
-            return false;
-        }
-        if (!config.HasSesskey)
+        if (!config.IsSignedIn)
         {
             return false;
         }

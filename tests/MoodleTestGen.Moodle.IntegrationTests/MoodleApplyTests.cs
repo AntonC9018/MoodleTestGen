@@ -113,7 +113,7 @@ public sealed class MoodleApplyTests
         var withoutPassword = MoodleDockerEnvironment.Options(directory, withPassword: false);
         await using var applier = await MoodleQuizApplier.ConnectAsync(withoutPassword);
         var config = await applier.Session.ReadConfigAsync();
-        Assert.True(config.UserId > 0);
+        Assert.True(config.IsSignedIn);
     }
 
     [MoodleDockerFact]

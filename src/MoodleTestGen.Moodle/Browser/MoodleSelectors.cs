@@ -13,17 +13,60 @@ internal static class MoodleSelectors
     {
         public const string IsIdleScript = "() => !window.M?.util?.pending_js || window.M.util.pending_js.length === 0";
 
-        /// <summary>Reads <c>M.cfg</c> without <c>sesskey</c>'s value, which must never be logged.</summary>
+        /// <summary>
+        /// Reads <c>M.cfg</c> without <c>sesskey</c>'s value, which must never be logged.
+        /// Moodle 4.3+ sets <c>M.cfg.userId</c>; 4.1 to 4.2 omit it and mark anonymous pages with
+        /// <c>body.notloggedin</c> (<c>lib/pagelib.php</c>).
+        /// </summary>
         public const string ReadConfigScript = """
             () => {
-                const cfg = window.M?.cfg ?? {};
-                return {
-                    userId: Number(cfg.userId ?? 0),
-                    hasSesskey: Boolean(cfg.sesskey),
-                    courseId: Number(cfg.courseId ?? 0),
-                    courseContextId: Number(cfg.courseContextId ?? 0),
-                    language: String(cfg.language ?? ''),
+                const cfg = window.M?.cfg;
+                const hasMoodleConfig = Boolean(cfg);
+                const hasConfigUserId = hasMoodleConfig && cfg.userId !== undefined && cfg.userId !== null;
+                const hasSesskey = Boolean(cfg?.sesskey);
+                const hasBody = Boolean(document.body);
+                const hasNotLoggedInClass = hasBody && document.body.classList.contains('notloggedin');
+                const isLoggedInBody = hasBody && !hasNotLoggedInClass;
+                const domUserId = isLoggedInBody
+                    ? (document.querySelector('#nav-notification-popover-container')?.getAttribute('data-userid')
+                        ?? document.querySelector('[data-userid]')?.getAttribute('data-userid'))
+                    : null;
+                const toPositiveInt = (value) => {
+                    const parsed = Number(value ?? 0);
+                    return Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
                 };
+                const userId = toPositiveInt(hasConfigUserId ? cfg.userId : domUserId);
+                return {
+                    hasMoodleConfig,
+                    hasConfigUserId,
+                    userId,
+                    hasSesskey,
+                    hasBody,
+                    hasNotLoggedInClass,
+                    courseId: toPositiveInt(cfg?.courseId),
+                    courseContextId: toPositiveInt(cfg?.courseContextId),
+                    language: String(cfg?.language ?? ''),
+                };
+            }
+            """;
+
+        /// <summary>
+        /// Checks that the current page is on <c>origin</c>, outside <c>/login/</c>, and signed in
+        /// under the same 4.1–4.2 and 4.3+ rules as <see cref="MoodlePageConfig.IsSignedIn"/>.
+        /// </summary>
+        public const string SignedInOnOriginScript = $$"""
+            (origin) => {
+                if (location.origin !== origin || location.pathname.includes('/login/')) {
+                    return false;
+                }
+                const config = ({{ReadConfigScript}})();
+                if (!config.hasMoodleConfig || !config.hasSesskey) {
+                    return false;
+                }
+                if (config.hasConfigUserId) {
+                    return config.userId > 0;
+                }
+                return config.hasBody && !config.hasNotLoggedInClass;
             }
             """;
 

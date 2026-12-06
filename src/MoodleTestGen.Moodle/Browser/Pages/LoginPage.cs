@@ -6,12 +6,6 @@ namespace MoodleTestGen.Moodle.Browser.Pages;
 /// <summary>Signs in with the stored session, the login form, or an interactive (headed) browser.</summary>
 internal sealed class LoginPage(MoodleBrowserSession session)
 {
-    private const string SignedInScript = """
-        (origin) => location.origin === origin
-            && !location.pathname.includes('/login/')
-            && (window.M?.cfg?.userId ?? 0) > 0
-        """;
-
     private IPage Page => session.Page;
 
     public async Task EnsureSignedInAsync(CancellationToken cancellationToken = default)
@@ -71,7 +65,7 @@ internal sealed class LoginPage(MoodleBrowserSession session)
             Timeout = (float) session.Options.InteractiveLoginTimeout.TotalMilliseconds,
             PollingInterval = 500,
         };
-        var waitTask = Page.WaitForFunctionAsync(SignedInScript, arg: origin, options);
+        var waitTask = Page.WaitForFunctionAsync(MoodleSelectors.Page.SignedInOnOriginScript, arg: origin, options);
         await waitTask.WaitAsync(cancellationToken);
         await session.WaitForSettledAsync();
     }

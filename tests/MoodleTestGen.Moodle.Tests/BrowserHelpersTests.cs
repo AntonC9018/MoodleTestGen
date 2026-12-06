@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MoodleTestGen.Moodle.Browser;
 using MoodleTestGen.Moodle.Browser.Pages;
 
@@ -215,5 +216,75 @@ public sealed class BrowserHelpersTests
         Assert.DoesNotContain(expectedSubstring: "AbC123xyz9", actualString: mutating.Message);
         Assert.True(MoodleApplySteps.IsMutating(MoodleApplyStep.ImportQuestions));
         Assert.False(MoodleApplySteps.IsMutating(MoodleApplyStep.VerifyImport));
+    }
+
+    [Theory]
+    // Moodle 4.3-4.5+: M.cfg.userId is present.
+    [InlineData(true, true, 2, true, true, false, true)]
+    [InlineData(true, true, 0, true, true, true, false)]
+    [InlineData(true, true, 0, true, true, false, false)]
+    [InlineData(true, true, 2, false, true, false, false)]
+    // Moodle 4.1-4.2: M.cfg.userId is absent; body.notloggedin decides.
+    [InlineData(true, false, 2, true, true, false, true)]
+    [InlineData(true, false, 0, true, true, false, true)]
+    [InlineData(true, false, 0, true, true, true, false)]
+    [InlineData(true, false, 2, true, true, true, false)]
+    [InlineData(true, false, 0, false, true, false, false)]
+    [InlineData(true, false, 0, true, false, false, false)]
+    // Blank or error page without window.M.cfg.
+    [InlineData(false, false, 0, false, true, false, false)]
+    [InlineData(false, false, 0, true, true, false, false)]
+    public void PageConfigIsSignedInHandlesMoodle41AndMoodle45(
+        bool hasMoodleConfig,
+        bool hasConfigUserId,
+        int userId,
+        bool hasSesskey,
+        bool hasBody,
+        bool hasNotLoggedInClass,
+        bool expectedSignedIn)
+    {
+        var config = new MoodlePageConfig(
+            HasMoodleConfig: hasMoodleConfig,
+            HasConfigUserId: hasConfigUserId,
+            UserId: userId,
+            HasSesskey: hasSesskey,
+            HasBody: hasBody,
+            HasNotLoggedInClass: hasNotLoggedInClass,
+            CourseId: 2,
+            CourseContextId: 11,
+            Language: "en");
+
+        Assert.Equal(expected: expectedSignedIn, actual: config.IsSignedIn);
+    }
+
+    [Fact]
+    public void PageConfigFromJsonParsesScriptPayload()
+    {
+        using var document = JsonDocument.Parse("""
+            {
+                "hasMoodleConfig": true,
+                "hasConfigUserId": false,
+                "userId": 2,
+                "hasSesskey": true,
+                "hasBody": true,
+                "hasNotLoggedInClass": false,
+                "courseId": 5,
+                "courseContextId": 21,
+                "language": "en"
+            }
+            """);
+
+        var config = MoodlePageConfig.FromJson(document.RootElement);
+
+        Assert.True(config.IsSignedIn);
+        Assert.True(config.HasMoodleConfig);
+        Assert.False(config.HasConfigUserId);
+        Assert.Equal(expected: 2, actual: config.UserId);
+        Assert.True(config.HasSesskey);
+        Assert.True(config.HasBody);
+        Assert.False(config.HasNotLoggedInClass);
+        Assert.Equal(expected: 5, actual: config.CourseId);
+        Assert.Equal(expected: 21, actual: config.CourseContextId);
+        Assert.Equal(expected: "en", actual: config.Language);
     }
 }
