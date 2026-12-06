@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  build-test-package:
+    name: Build, test, and package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: src/MoodleTestGen.Print/js/package-lock.json
+      - name: Install LibreOffice Writer for PDF conversion tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer
+      - name: Test release guards
+        run: python3 -m unittest discover -s build/tests -v
+      - name: Use only published dependencies for restoration
+        run: |
+          cp build/NuGet.CI.Config NuGet.Config
+          echo "NUGET_PACKAGES=$RUNNER_TEMP/nuget-packages" >> "$GITHUB_ENV"
+      - run: dotnet restore MoodleTestGen.slnx --configfile build/NuGet.CI.Config
+      - run: dotnet build MoodleTestGen.slnx -c Release --no-restore
+      - name: Verify Print notices and provenance are up to date
+        run: >-
+          git diff --exit-code --
+          src/MoodleTestGen.Print/THIRD-PARTY-NOTICES.txt
+          src/MoodleTestGen.Print/PROVENANCE.md
+      - name: Run unit test suite
+        run: dotnet test MoodleTestGen.slnx -c Release --no-build --no-restore
+      - name: Run Print JS unit tests
+        working-directory: src/MoodleTestGen.Print/js
+        run: npm test
+      - name: Pack release candidates
+        run: |
+          for project in \
+            src/MoodleTestGen.Abstractions/MoodleTestGen.Abstractions.csproj \
+            src/MoodleTestGen/MoodleTestGen.csproj \
+            src/MoodleTestGen.Print/MoodleTestGen.Print.csproj \
+            src/MoodleTestGen.Moodle/MoodleTestGen.Moodle.csproj \
+            src/MoodleTestGen.Cli/MoodleTestGen.Cli.csproj; do
+            dotnet pack "$project" -c Release --no-restore \
+              -p:ContinuousIntegrationBuild=true -p:RepositoryCommit=${{ github.sha }} \
+              --output artifacts/release
+          done
+      - name: Smoke-test packed NuGet packages and record provenance
+        run: python3 build/package_artifact.py artifacts/release
+      - name: Retain tested main packages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: moodletestgen-packages-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: artifacts/release/*
+          if-no-files-found: error
+          retention-days: 90
