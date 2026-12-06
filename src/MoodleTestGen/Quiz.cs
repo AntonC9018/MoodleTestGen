@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
@@ -77,11 +78,18 @@ public sealed class TextInDifferentFormats
         RichTextByLanguage.AddOrReplace(language, node);
         return this;
     }
+    // Intentional fluent DSL overload pair: accepts either a prebuilt IRichTextNode or an interpolated rich text string.
+#pragma warning disable CR1001
     public TextInDifferentFormats RichText(IRichTextNode value, Language language = default)
     {
         RichTextByLanguage.AddOrReplace(language, value);
         return this;
     }
+    public TextInDifferentFormats RichText(RichTextInterpolatedStringHandler value, Language language = default)
+    {
+        return RichText(value: value.Build(), language: language);
+    }
+#pragma warning restore CR1001
     public TextInDifferentFormats Code(string value, Language language = default)
     {
         CodeByLanguage.AddOrReplace(language, value);
@@ -135,6 +143,68 @@ public abstract record QuizQuestion(string Name, decimal Grade, OptionalQuestion
     public TextInDifferentFormats QuestionText { get; init; } = new();
     public TextInDifferentFormats GeneralFeedback { get; init; } = new();
 }
+public enum WrongAnswerPenaltyMode
+{
+    None,
+    EqualSplit,
+}
+
+public enum NegativeFractionMode
+{
+    Absolute,
+    Scaled,
+}
+
+public readonly record struct MultiChoiceScoring()
+{
+    public WrongAnswerPenaltyMode WrongAnswerPenalty { get; init; } = WrongAnswerPenaltyMode.None;
+    public NegativeFractionMode NegativeFractions { get; init; } = NegativeFractionMode.Absolute;
+    public bool RoundToMoodleStandardFractions { get; init; } = true;
+
+    public static MultiChoiceScoring Default => new();
+    public static MultiChoiceScoring PenalizeWrong
+    {
+        get
+        {
+            return new()
+            {
+                WrongAnswerPenalty = WrongAnswerPenaltyMode.EqualSplit,
+                NegativeFractions = NegativeFractionMode.Scaled,
+                RoundToMoodleStandardFractions = true,
+            };
+        }
+    }
+}
+
+internal enum AnswerFractionKind
+{
+    FlexWrong,
+    FlexCorrect,
+    Explicit,
+}
+
+internal readonly record struct AnswerFraction(AnswerFractionKind Kind, decimal Value)
+{
+    public static AnswerFraction FlexWrong => new(Kind: AnswerFractionKind.FlexWrong, Value: 0m);
+    public static AnswerFraction FlexCorrect => new(Kind: AnswerFractionKind.FlexCorrect, Value: 0m);
+    public static AnswerFraction Explicit(decimal value) => new(Kind: AnswerFractionKind.Explicit, Value: value);
+}
+
+internal readonly record struct QuizDefaults()
+{
+    public decimal Grade { get; init; } = 1m;
+    public bool MultipleResponse { get; init; }
+    public bool ShuffleAnswers { get; init; }
+    public MultiChoiceScoring Scoring { get; init; } = MultiChoiceScoring.Default;
+
+    public static QuizDefaults Default => new();
+}
+
+internal sealed record PendingAnswer(
+    TextInDifferentFormats Text,
+    AnswerFraction Fraction,
+    TextInDifferentFormats Feedback);
+
 public sealed record MultiChoiceAnswer(TextInDifferentFormats Text, decimal Fraction, TextInDifferentFormats Feedback);
 public sealed record MultiChoice(string QuestionName, decimal QuestionGrade,
     IReadOnlyList<MultiChoiceAnswer> Answers, OptionalQuestionId OverrideIdNumber = default)
@@ -145,6 +215,7 @@ public sealed record MultiChoice(string QuestionName, decimal QuestionGrade,
     public required TextInDifferentFormats CorrectFeedback { get; init; }
     public required TextInDifferentFormats PartiallyCorrectFeedback { get; init; }
     public required TextInDifferentFormats IncorrectFeedback { get; init; }
+    internal bool HasMixedPositiveFractions { get; init; }
 }
 public sealed record Essay(string QuestionName, decimal QuestionGrade,
     OptionalQuestionId OverrideIdNumber = default)
@@ -253,16 +324,10 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
             root.Add(partialFeedback);
             root.Add(incorrectFeedback);
             root.Add(new XElement(name: "shownumcorrect"));
-            var positiveTotal = multi.Answers
-                .Where(answer => answer.Fraction > 0)
-                .Sum(answer => answer.Fraction);
             foreach (var answer in multi.Answers)
             {
                 var answerElement = new XElement(name: "answer");
-                var fraction = !multi.Single && answer.Fraction > 0
-                    ? answer.Fraction * 100m / positiveTotal
-                    : answer.Fraction;
-                answerElement.Add(new XAttribute(name: "fraction", value: fraction));
+                answerElement.Add(new XAttribute(name: "fraction", value: answer.Fraction));
                 answerElement.Add(new XAttribute(name: "format", value: "html"));
                 var answerText = answer.Text.ToHtml(language, XmlOptions.HtmlConverterOptions);
                 answerElement.Add(Element(name: "text", value: answerText));
@@ -337,6 +402,7 @@ public sealed class QuizBuilder
     private readonly List<QuestionSetBuilder> _sets = new();
     private readonly HashSet<Language> _languages = new();
     private readonly MoodleXmlOptionsBuilder _options = new();
+    private QuizDefaults _defaults = QuizDefaults.Default;
     public QuizBuilder Languages(params Language[] languages)
     {
         _languages.Clear();
@@ -351,21 +417,53 @@ public sealed class QuizBuilder
         configure(_options);
         return this;
     }
+    public QuizBuilder DefaultGrade(decimal grade)
+    {
+        _defaults = _defaults with
+        {
+            Grade = grade,
+        };
+        return this;
+    }
+    public QuizBuilder DefaultMultipleResponse(bool enabled = true)
+    {
+        _defaults = _defaults with
+        {
+            MultipleResponse = enabled,
+        };
+        return this;
+    }
+    public QuizBuilder DefaultShuffleAnswers(bool enabled = true)
+    {
+        _defaults = _defaults with
+        {
+            ShuffleAnswers = enabled,
+        };
+        return this;
+    }
+    public QuizBuilder DefaultScoring(MultiChoiceScoring scoring)
+    {
+        _defaults = _defaults with
+        {
+            Scoring = scoring,
+        };
+        return this;
+    }
     public QuizBuilder QuestionSet(string name, Action<QuestionSetBuilder> configure)
     {
-        var set = new QuestionSetBuilder(name);
+        var set = new QuestionSetBuilder(name: name, defaults: _defaults);
         configure(set);
         _sets.Add(set);
         return this;
     }
     public QuizBuilder MultiChoice(Action<MultiChoiceBuilder> configure)
     {
-        DefaultSet().MultiChoice(configure);
+        DefaultSet().MultiChoice(configure: configure, defaults: _defaults);
         return this;
     }
     public QuizBuilder Essay(Action<EssayBuilder> configure)
     {
-        DefaultSet().Essay(configure);
+        DefaultSet().Essay(configure: configure, defaults: _defaults);
         return this;
     }
     public Quiz Build(string name = "quiz")
@@ -465,6 +563,10 @@ public sealed class QuizBuilder
     }
     private static IEnumerable<string> Validate(QuizQuestion question, IEnumerable<Language> languages)
     {
+        if (question is MultiChoice multiChoice && multiChoice.HasMixedPositiveFractions)
+        {
+            yield return $"Multi-choice question '{question.Name}' cannot mix Correct() with explicit positive Fraction() values.";
+        }
         foreach (var language in languages)
         {
             if (!question.QuestionText.Has(language))
@@ -536,20 +638,40 @@ public sealed class MoodleXmlOptionsBuilder
     }
 }
 
-public sealed class QuestionSetBuilder(string name)
+public sealed class QuestionSetBuilder
 {
     private readonly List<QuizQuestion> _questions = new();
-    public string Name { get; } = name;
+    private readonly QuizDefaults _defaults;
+
+    public QuestionSetBuilder(string name) : this(name: name, defaults: QuizDefaults.Default)
+    {
+    }
+
+    internal QuestionSetBuilder(string name, QuizDefaults defaults)
+    {
+        Name = name;
+        _defaults = defaults;
+    }
+
+    public string Name { get; }
     public QuestionSetBuilder MultiChoice(Action<MultiChoiceBuilder> configure)
     {
-        var builder = new MultiChoiceBuilder();
+        return MultiChoice(configure: configure, defaults: _defaults);
+    }
+    internal QuestionSetBuilder MultiChoice(Action<MultiChoiceBuilder> configure, QuizDefaults defaults)
+    {
+        var builder = new MultiChoiceBuilder(defaults);
         configure(builder);
         _questions.Add(builder.Build());
         return this;
     }
     public QuestionSetBuilder Essay(Action<EssayBuilder> configure)
     {
-        var builder = new EssayBuilder();
+        return Essay(configure: configure, defaults: _defaults);
+    }
+    internal QuestionSetBuilder Essay(Action<EssayBuilder> configure, QuizDefaults defaults)
+    {
+        var builder = new EssayBuilder(defaults);
         configure(builder);
         _questions.Add(builder.Build());
         return this;
@@ -562,15 +684,53 @@ public sealed class QuestionSetBuilder(string name)
 
 public sealed class MultiChoiceBuilder
 {
+    private static readonly decimal[] MoodleStandardFractions =
+    [
+        100m,
+        90m,
+        83.3333333m,
+        80m,
+        75m,
+        70m,
+        66.6666667m,
+        60m,
+        50m,
+        40m,
+        33.3333333m,
+        30m,
+        25m,
+        20m,
+        16.6666667m,
+        14.2857143m,
+        12.5m,
+        11.1111111m,
+        10m,
+        5m,
+    ];
+
     private string _name = "question";
-    private decimal _grade = 1;
+    private decimal _grade;
     private OptionalQuestionId _idNumber;
-    private readonly List<MultiChoiceAnswer> _answers = new();
+    private readonly List<PendingAnswer> _answers = new();
     private bool _multipleResponse;
+    private MultiChoiceScoring _scoring;
     private readonly TextInDifferentFormats _text = new();
     private readonly TextInDifferentFormats _correct = new();
     private readonly TextInDifferentFormats _partial = new();
     private readonly TextInDifferentFormats _incorrect = new();
+
+    public MultiChoiceBuilder() : this(QuizDefaults.Default)
+    {
+    }
+
+    internal MultiChoiceBuilder(QuizDefaults defaults)
+    {
+        _grade = defaults.Grade;
+        _multipleResponse = defaults.MultipleResponse;
+        ShuffleAnswers = defaults.ShuffleAnswers;
+        _scoring = defaults.Scoring;
+    }
+
     public bool ShuffleAnswers { get; set; }
     public MultiChoiceBuilder Name(string value)
     {
@@ -590,6 +750,11 @@ public sealed class MultiChoiceBuilder
     public MultiChoiceBuilder MultipleResponse(bool enabled = true)
     {
         _multipleResponse = enabled;
+        return this;
+    }
+    public MultiChoiceBuilder Scoring(MultiChoiceScoring scoring)
+    {
+        _scoring = scoring;
         return this;
     }
     public MultiChoiceBuilder Question(Action<TextInDifferentFormats> configure)
@@ -614,19 +779,161 @@ public sealed class MultiChoiceBuilder
     }
     internal MultiChoice Build()
     {
+        var hasFlexCorrect = false;
+        var hasExplicitPositive = false;
+        var positiveCount = 0;
+        var positiveWeightTotal = 0m;
+        var negativeCount = 0;
+        foreach (var pending in _answers)
+        {
+            switch (pending.Fraction.Kind)
+            {
+                case AnswerFractionKind.FlexCorrect:
+                    hasFlexCorrect = true;
+                    positiveCount++;
+                    positiveWeightTotal += 1m;
+                    break;
+                case AnswerFractionKind.FlexWrong:
+                    negativeCount++;
+                    break;
+                case AnswerFractionKind.Explicit:
+                    if (pending.Fraction.Value > 0m)
+                    {
+                        hasExplicitPositive = true;
+                        positiveCount++;
+                        positiveWeightTotal += pending.Fraction.Value;
+                    }
+                    else if (pending.Fraction.Value < 0m)
+                    {
+                        negativeCount++;
+                    }
+                    break;
+                default:
+                    Debug.Fail($"Unexpected answer fraction kind: {pending.Fraction.Kind}");
+                    break;
+            }
+        }
+        var hasMixedPositiveFractions = hasFlexCorrect && hasExplicitPositive;
+        var single = !_multipleResponse && positiveCount == 1;
+        var resolvedAnswers = new MultiChoiceAnswer[_answers.Count];
+        for (var index = 0; index < _answers.Count; index++)
+        {
+            var pending = _answers[index];
+            var resolvedFraction = ResolveFraction(
+                fraction: pending.Fraction,
+                scoring: _scoring,
+                single: single,
+                positiveCount: positiveCount,
+                positiveWeightTotal: positiveWeightTotal,
+                negativeCount: negativeCount);
+            resolvedAnswers[index] = new MultiChoiceAnswer(
+                Text: pending.Text,
+                Fraction: resolvedFraction,
+                Feedback: pending.Feedback);
+        }
         return new MultiChoice(
             QuestionName: _name,
             QuestionGrade: _grade,
-            Answers: _answers.ToArray(),
+            Answers: resolvedAnswers,
             OverrideIdNumber: _idNumber)
         {
             QuestionText = _text,
             ShuffleAnswers = ShuffleAnswers,
-            Single = !_multipleResponse && _answers.Count(answer => answer.Fraction > 0) == 1,
+            Single = single,
             CorrectFeedback = _correct,
             PartiallyCorrectFeedback = _partial,
-            IncorrectFeedback = _incorrect
+            IncorrectFeedback = _incorrect,
+            HasMixedPositiveFractions = hasMixedPositiveFractions,
         };
+    }
+
+    private static decimal ResolveFraction(
+        AnswerFraction fraction,
+        MultiChoiceScoring scoring,
+        bool single,
+        int positiveCount,
+        decimal positiveWeightTotal,
+        int negativeCount)
+    {
+        decimal MaybeRound(decimal value)
+        {
+            if (scoring.RoundToMoodleStandardFractions)
+            {
+                return RoundToMoodleStandard(value);
+            }
+            return value;
+        }
+
+        switch (fraction.Kind)
+        {
+            case AnswerFractionKind.FlexCorrect:
+                Debug.Assert(positiveCount > 0, "FlexCorrect requires at least one positive answer.");
+                if (single)
+                {
+                    return 100m;
+                }
+                return MaybeRound(100m / positiveCount);
+            case AnswerFractionKind.FlexWrong:
+                if (scoring.WrongAnswerPenalty == WrongAnswerPenaltyMode.EqualSplit)
+                {
+                    Debug.Assert(negativeCount > 0, "FlexWrong requires at least one negative or wrong answer.");
+                    return Math.Max(-100m, MaybeRound(-100m / negativeCount));
+                }
+                return 0m;
+            case AnswerFractionKind.Explicit:
+                var value = fraction.Value;
+                if (value > 0m)
+                {
+                    if (!single || scoring.NegativeFractions == NegativeFractionMode.Scaled)
+                    {
+                        Debug.Assert(positiveWeightTotal > 0m, "Positive explicit fraction requires positive weight total.");
+                        return MaybeRound(value * 100m / positiveWeightTotal);
+                    }
+                    return MaybeRound(value);
+                }
+                if (value < 0m)
+                {
+                    if (scoring.NegativeFractions == NegativeFractionMode.Scaled)
+                    {
+                        if (positiveWeightTotal == 0m)
+                        {
+                            return 0m;
+                        }
+                        return Math.Max(-100m, MaybeRound(value * 100m / positiveWeightTotal));
+                    }
+                    return Math.Max(-100m, MaybeRound(value));
+                }
+                return 0m;
+            default:
+                Debug.Fail($"Unexpected answer fraction kind: {fraction.Kind}");
+                return 0m;
+        }
+    }
+
+    private static decimal RoundToMoodleStandard(decimal value)
+    {
+        if (value == 0m)
+        {
+            return 0m;
+        }
+        var magnitude = Math.Abs(value);
+        var closest = MoodleStandardFractions[0];
+        var smallestDistance = Math.Abs(magnitude - closest);
+        for (var index = 1; index < MoodleStandardFractions.Length; index++)
+        {
+            var candidate = MoodleStandardFractions[index];
+            var distance = Math.Abs(magnitude - candidate);
+            if (distance < smallestDistance)
+            {
+                smallestDistance = distance;
+                closest = candidate;
+            }
+        }
+        if (value < 0m)
+        {
+            return -closest;
+        }
+        return closest;
     }
 }
 
@@ -634,49 +941,95 @@ public sealed class AnswerBuilder
 {
     private readonly TextInDifferentFormats _text = new();
     private readonly TextInDifferentFormats _feedback = new();
-    private decimal _fraction;
+    private AnswerFraction _fraction = AnswerFraction.FlexWrong;
     public AnswerBuilder Text(string value, Language language = default)
     {
         _text.Text(value, language);
         return this;
     }
+    // Intentional fluent DSL overloads accepting alternative rich text/feedback representations with an optional language.
+#pragma warning disable CR1001
     public AnswerBuilder RichText(IRichTextNode value, Language language = default)
     {
         _text.RichText(value, language);
         return this;
     }
+    public AnswerBuilder RichText(RichTextInterpolatedStringHandler value, Language language = default)
+    {
+        _text.RichText(value.Build(), language);
+        return this;
+    }
+#pragma warning restore CR1001
+    public AnswerBuilder Code(string value, Language language = default)
+    {
+        _text.Code(value, language);
+        return this;
+    }
+    public AnswerBuilder Content(Action<TextInDifferentFormats> configure)
+    {
+        configure(_text);
+        return this;
+    }
     public AnswerBuilder Correct()
     {
-        _fraction = 100;
+        _fraction = AnswerFraction.FlexCorrect;
         return this;
     }
     public AnswerBuilder Wrong()
     {
-        _fraction = 0;
+        _fraction = AnswerFraction.FlexWrong;
         return this;
     }
     public AnswerBuilder Fraction(decimal value)
     {
-        _fraction = value;
+        _fraction = AnswerFraction.Explicit(value);
         return this;
     }
+    // Intentional fluent DSL overloads accepting plain text, prebuilt rich text, or interpolated rich text with an optional language.
+#pragma warning disable CR1001
     public AnswerBuilder Feedback(string value, Language language = default)
     {
         _feedback.Text(value, language);
         return this;
     }
-    internal MultiChoiceAnswer Build()
+    public AnswerBuilder Feedback(IRichTextNode value, Language language = default)
     {
-        return new MultiChoiceAnswer(Text: _text, Fraction: _fraction, Feedback: _feedback);
+        _feedback.RichText(value, language);
+        return this;
+    }
+    public AnswerBuilder Feedback(RichTextInterpolatedStringHandler value, Language language = default)
+    {
+        _feedback.RichText(value.Build(), language);
+        return this;
+    }
+#pragma warning restore CR1001
+    public AnswerBuilder Feedback(Action<TextInDifferentFormats> configure)
+    {
+        configure(_feedback);
+        return this;
+    }
+    internal PendingAnswer Build()
+    {
+        return new PendingAnswer(Text: _text, Fraction: _fraction, Feedback: _feedback);
     }
 }
 
 public sealed class EssayBuilder
 {
     private string _name = "question";
-    private decimal _grade = 1;
+    private decimal _grade;
     private OptionalQuestionId _idNumber;
     private readonly TextInDifferentFormats _text = new();
+
+    public EssayBuilder() : this(QuizDefaults.Default)
+    {
+    }
+
+    internal EssayBuilder(QuizDefaults defaults)
+    {
+        _grade = defaults.Grade;
+    }
+
     public EssayBuilder Name(string value)
     {
         _name = value;
