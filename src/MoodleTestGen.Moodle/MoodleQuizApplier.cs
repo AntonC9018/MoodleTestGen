@@ -22,7 +22,9 @@ public sealed record MoodleApplyResult(
 public sealed class MoodleQuizApplier : IAsyncDisposable
 {
     private readonly MoodleBrowserSession _session;
+    private readonly SemaphoreSlim _operationGate = new(initialCount: 1, maxCount: 1);
     private bool _moodleMayBeChanged;
+    private bool _disposed;
 
     private MoodleQuizApplier(MoodleBrowserSession session)
     {
@@ -81,19 +83,35 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
     }
 
     /// <summary>Reads the course without changing it and plans the apply. This is all <c>--dry-run</c> does.</summary>
-    public async Task<ApplyPlan> PlanAsync(
+    public Task<ApplyPlan> PlanAsync(
         MoodleApplyRequest request,
         CancellationToken cancellationToken = default)
     {
-        var snapshot = await ReadSnapshotAsync(request, cancellationToken);
-        return ApplyPlanner.Plan(request, snapshot);
+        ArgumentNullException.ThrowIfNull(request);
+        return RunExclusiveAsync(
+            gate: _operationGate,
+            operation: async () =>
+            {
+                var snapshot = await ReadSnapshotAsync(request, cancellationToken);
+                return ApplyPlanner.Plan(request, snapshot);
+            });
     }
 
-    public async Task<MoodleApplyResult> ApplyAsync(
+    public Task<MoodleApplyResult> ApplyAsync(
         ApplyPlan plan,
         CancellationToken cancellationToken = default)
     {
-        Debug.Assert(plan.IsReady, "Only a plan without blockers can be applied.");
+        ArgumentNullException.ThrowIfNull(plan);
+        return RunExclusiveAsync(
+            gate: _operationGate,
+            operation: () => ApplyCoreAsync(plan, cancellationToken));
+    }
+
+    private async Task<MoodleApplyResult> ApplyCoreAsync(
+        ApplyPlan plan,
+        CancellationToken cancellationToken)
+    {
+        ValidateAndClaimPlanForApply(plan, cancellationToken);
         var request = plan.Request;
         var resolved = await ImportAndResolveAsync(plan, cancellationToken);
         var createdQuiz = await RunStepAsync(
@@ -137,6 +155,37 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             ImportedQuestions: plan.ImportCount,
             ReusedQuestions: plan.ReuseCount,
             QuizSlots: slots);
+    }
+
+    internal static void ValidateAndClaimPlanForApply(ApplyPlan plan, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (!plan.IsReady)
+        {
+            throw new InvalidOperationException("Cannot apply a plan that has blockers.");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!plan.TryClaimForApply())
+        {
+            throw new InvalidOperationException(
+                "This ApplyPlan has already been applied. Create a new plan with PlanAsync before applying again.");
+        }
+    }
+
+    internal static async Task<T> RunExclusiveAsync<T>(SemaphoreSlim gate, Func<Task<T>> operation)
+    {
+        if (!await gate.WaitAsync(millisecondsTimeout: 0, CancellationToken.None))
+        {
+            throw new InvalidOperationException("Another operation is already in progress on this MoodleQuizApplier.");
+        }
+        try
+        {
+            return await operation();
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     private async Task<ResolvedIds> ImportAndResolveAsync(ApplyPlan plan, CancellationToken cancellationToken)
@@ -228,7 +277,6 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         var language = plan.Request.Language;
         var xml = plan.CreateImportQuiz().ToMoodleXml(language);
         var directory = Directory.CreateTempSubdirectory("moodletestgen-");
-        var failed = false;
         try
         {
             var fileName = $"moodletestgen-{language}.xml";
@@ -237,26 +285,26 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             await new QuestionImportPage(_session).ImportAsync(plan.Request.CourseId, path);
         }
-        catch
-        {
-            failed = true;
-            throw;
-        }
         finally
         {
-            try
+            TryDeleteDirectory(directory);
+        }
+    }
+
+    private static void TryDeleteDirectory(DirectoryInfo directory)
+    {
+        try
+        {
+            if (directory.Exists)
             {
-                if (directory.Exists)
-                {
-                    directory.Delete(recursive: true);
-                }
+                directory.Delete(recursive: true);
             }
-            catch (IOException) when (failed)
-            {
-            }
-            catch (UnauthorizedAccessException) when (failed)
-            {
-            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
     }
 
@@ -451,14 +499,24 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         IReadOnlyList<string> extraSecrets,
         CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (MoodleApplySteps.IsMutating(step))
-        {
-            markMutating();
-        }
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (MoodleApplySteps.IsMutating(step))
+            {
+                markMutating();
+            }
             return await action();
+        }
+        catch (OperationCanceledException exception) when (getMoodleMayBeChanged())
+        {
+            var diagnostics = await TryWriteDiagnosticsAsync(writeDiagnosticsAsync, step, exception);
+            throw new MoodleApplyException(
+                step: step,
+                moodleMayBeChanged: true,
+                diagnosticsDirectory: diagnostics,
+                innerException: exception,
+                extraSecrets: extraSecrets);
         }
         catch (Exception exception) when (exception is not MoodleApplyException and not OperationCanceledException)
         {
@@ -481,7 +539,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         {
             return await writeDiagnosticsAsync(step, cause);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch
         {
             return "";
         }
@@ -489,13 +547,25 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
         try
         {
             await _session.StopTracingAsync(path: "");
         }
         finally
         {
-            await _session.DisposeAsync();
+            try
+            {
+                await _session.DisposeAsync();
+            }
+            finally
+            {
+                _operationGate.Dispose();
+            }
         }
     }
 

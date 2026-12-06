@@ -498,6 +498,176 @@ public sealed class BrowserHelpersTests
     }
 
     [Fact]
+    public void ApplyExceptionScrubsSecretsFromInnerExceptionAndToString()
+    {
+        const string password = "S3cr3t!Password";
+        const string sesskey = "SessKey987654";
+        const string automationDetail = "Rejected for S3cr3t!Password at ?sesskey=SessKey987654";
+        var automationCause = new MoodleAutomationException(
+            MoodleProblem.ImportFailed,
+            detail: automationDetail);
+        var automationApply = new MoodleApplyException(
+            step: MoodleApplyStep.ImportQuestions,
+            moodleMayBeChanged: true,
+            diagnosticsDirectory: "/tmp/diag",
+            innerException: automationCause,
+            extraSecrets: [password]);
+
+        var innerAutomation = Assert.IsType<MoodleAutomationException>(automationApply.InnerException);
+        Assert.Equal(expected: MoodleProblem.ImportFailed, actual: innerAutomation.Problem);
+        Assert.DoesNotContain(expectedSubstring: password, actualString: innerAutomation.Message);
+        Assert.DoesNotContain(expectedSubstring: sesskey, actualString: innerAutomation.Message);
+        Assert.DoesNotContain(expectedSubstring: password, actualString: automationApply.ToString());
+        Assert.DoesNotContain(expectedSubstring: sesskey, actualString: automationApply.ToString());
+
+        const string genericMessage = "Cookie: MoodleSession=CookieSecret123; password=S3cr3t!Password; sesskey=SessKey987654";
+        var genericCause = new InvalidOperationException(genericMessage);
+        var genericApply = new MoodleApplyException(
+            step: MoodleApplyStep.Connect,
+            moodleMayBeChanged: false,
+            diagnosticsDirectory: "",
+            innerException: genericCause,
+            extraSecrets: [password]);
+
+        Assert.NotNull(genericApply.InnerException);
+        Assert.DoesNotContain(expectedSubstring: password, actualString: genericApply.InnerException.Message);
+        Assert.DoesNotContain(expectedSubstring: sesskey, actualString: genericApply.InnerException.Message);
+        Assert.DoesNotContain(expectedSubstring: "CookieSecret123", actualString: genericApply.InnerException.Message);
+        Assert.DoesNotContain(expectedSubstring: password, actualString: genericApply.ToString());
+        Assert.DoesNotContain(expectedSubstring: sesskey, actualString: genericApply.ToString());
+        Assert.DoesNotContain(expectedSubstring: "CookieSecret123", actualString: genericApply.ToString());
+    }
+
+    [Fact]
+    public void ValidateAndClaimPlanForApplyRejectsBlockedAndReusedPlans()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var moodle = new Fixtures();
+        moodle.Category("Quiz");
+        var blockedPlan = ApplyPlanner.Plan(Fixtures.Request(quiz), moodle.Snapshot());
+        Assert.False(blockedPlan.IsReady);
+
+        Assert.Throws<InvalidOperationException>(() => MoodleQuizApplier.ValidateAndClaimPlanForApply(blockedPlan));
+
+        var readyPlan = ApplyPlanner.Plan(Fixtures.Request(quiz), new Fixtures().Snapshot());
+        Assert.True(readyPlan.IsReady);
+
+        MoodleQuizApplier.ValidateAndClaimPlanForApply(readyPlan);
+        Assert.Throws<InvalidOperationException>(() => MoodleQuizApplier.ValidateAndClaimPlanForApply(readyPlan));
+    }
+
+    [Fact]
+    public async Task RunExclusiveAsyncRejectsConcurrentOperationsAndReleasesAfterCompletion()
+    {
+        using var gate = new SemaphoreSlim(initialCount: 1, maxCount: 1);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async Task<int> FirstOperation()
+        {
+            entered.SetResult();
+            await release.Task;
+            return 1;
+        }
+        Task<int> SecondOperation() => Task.FromResult(2);
+        Task<int> ThirdOperation() => Task.FromResult(3);
+        Task<int> RunConcurrent() => MoodleQuizApplier.RunExclusiveAsync(gate: gate, operation: SecondOperation);
+
+        var first = MoodleQuizApplier.RunExclusiveAsync(gate: gate, operation: FirstOperation);
+        await entered.Task;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(RunConcurrent);
+
+        release.SetResult();
+        Assert.Equal(expected: 1, actual: await first);
+
+        var sequential = await MoodleQuizApplier.RunExclusiveAsync(gate: gate, operation: ThirdOperation);
+        Assert.Equal(expected: 3, actual: sequential);
+    }
+
+    [Fact]
+    public async Task ExecuteStepAsyncWrapsCancellationAfterMutationAndRethrowsOnReadOnly()
+    {
+        var diagnosticsCalled = false;
+        var moodleChanged = false;
+        Task<string> CaptureDiagnostics(MoodleApplyStep failedStep, Exception cause)
+        {
+            diagnosticsCalled = true;
+            return Task.FromResult("/tmp/diag-cancel");
+        }
+        bool GetChanged() => moodleChanged;
+        void MarkMutating()
+        {
+            moodleChanged = true;
+        }
+        Task<int> Succeed() => Task.FromResult(1);
+
+        // Read-only step before any mutation rethrows OperationCanceledException directly.
+        using var readOnlyCts = new CancellationTokenSource();
+        await readOnlyCts.CancelAsync();
+        Task<int> RunReadOnly()
+        {
+            return MoodleQuizApplier.ExecuteStepAsync(
+                step: MoodleApplyStep.ReadQuestions,
+                action: Succeed,
+                writeDiagnosticsAsync: CaptureDiagnostics,
+                getMoodleMayBeChanged: GetChanged,
+                markMutating: MarkMutating,
+                extraSecrets: [],
+                cancellationToken: readOnlyCts.Token);
+        }
+        await Assert.ThrowsAsync<OperationCanceledException>(RunReadOnly);
+        Assert.False(diagnosticsCalled);
+
+        // Mutating step cancelled in flight wraps cancellation into MoodleApplyException with diagnostics.
+        const string password = "S3cr3t!Password";
+        const string canceledMessage = "Canceled for S3cr3t!Password";
+        Task<int> CancelInFlight() => Task.FromException<int>(new OperationCanceledException(canceledMessage));
+        Task<int> RunMutating()
+        {
+            return MoodleQuizApplier.ExecuteStepAsync(
+                step: MoodleApplyStep.ImportQuestions,
+                action: CancelInFlight,
+                writeDiagnosticsAsync: CaptureDiagnostics,
+                getMoodleMayBeChanged: GetChanged,
+                markMutating: MarkMutating,
+                extraSecrets: [password],
+                cancellationToken: CancellationToken.None);
+        }
+        var mutatingError = await Assert.ThrowsAsync<MoodleApplyException>(RunMutating);
+
+        Assert.True(diagnosticsCalled);
+        Assert.True(mutatingError.MoodleMayBeChanged);
+        Assert.Equal(expected: MoodleApplyStep.ImportQuestions, actual: mutatingError.Step);
+        Assert.Equal(expected: "/tmp/diag-cancel", actual: mutatingError.DiagnosticsDirectory);
+        var innerCancel = Assert.IsType<OperationCanceledException>(mutatingError.InnerException);
+        Assert.DoesNotContain(expectedSubstring: password, actualString: innerCancel.Message);
+        Assert.DoesNotContain(expectedSubstring: password, actualString: mutatingError.ToString());
+
+        // Subsequent read-only step cancelled after a prior mutation also reports MoodleMayBeChanged.
+        diagnosticsCalled = false;
+        using var postMutationCts = new CancellationTokenSource();
+        await postMutationCts.CancelAsync();
+        Task<int> RunPostMutation()
+        {
+            return MoodleQuizApplier.ExecuteStepAsync(
+                step: MoodleApplyStep.VerifyImport,
+                action: Succeed,
+                writeDiagnosticsAsync: CaptureDiagnostics,
+                getMoodleMayBeChanged: GetChanged,
+                markMutating: MarkMutating,
+                extraSecrets: [],
+                cancellationToken: postMutationCts.Token);
+        }
+        var postMutationError = await Assert.ThrowsAsync<MoodleApplyException>(RunPostMutation);
+
+        Assert.True(diagnosticsCalled);
+        Assert.True(postMutationError.MoodleMayBeChanged);
+        Assert.Equal(expected: MoodleApplyStep.VerifyImport, actual: postMutationError.Step);
+        Assert.IsType<OperationCanceledException>(postMutationError.InnerException);
+    }
+
+    [Fact]
     public void QuestionBankParseQuestionsParsesRowsAndRejectsMissingNameColumn()
     {
         var categoryId = new MoodleCategoryId(12);

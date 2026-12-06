@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace MoodleTestGen.Moodle;
 
@@ -93,6 +94,9 @@ public sealed record PlannedCategory(FullCategoryPath Path);
 /// <summary>The outcome of planning: what to create, and whatever blocks the apply.</summary>
 public sealed record ApplyPlan
 {
+    private static readonly ConditionalWeakTable<ApplyPlan, object> AppliedPlans = new();
+    private static readonly object AppliedMarker = new();
+
     public required MoodleApplyRequest Request { get; init; }
     public required PreflightSnapshot Snapshot { get; init; }
     public required IReadOnlyList<DetectedConflict> Conflicts { get; init; }
@@ -110,6 +114,9 @@ public sealed record ApplyPlan
     public bool IsReady => Blockers.Count == 0;
     public int ImportCount => Questions.Count(question => question.IsImported);
     public int ReuseCount => Questions.Count - ImportCount;
+
+    /// <summary>Atomically claims this plan instance for a single <see cref="MoodleQuizApplier.ApplyAsync"/> run.</summary>
+    internal bool TryClaimForApply() => AppliedPlans.TryAdd(this, AppliedMarker);
 
     /// <summary>The Quiz reduced to imported questions and moved under the effective base category.</summary>
     public Quiz CreateImportQuiz()

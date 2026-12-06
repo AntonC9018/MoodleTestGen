@@ -78,7 +78,7 @@ public sealed class MoodleApplyException : Exception
         string diagnosticsDirectory,
         Exception innerException,
         IReadOnlyList<string> extraSecrets)
-        : base(message: null, innerException)
+        : base(message: null, innerException: SanitizeInnerException(innerException, extraSecrets))
     {
         Step = step;
         MoodleMayBeChanged = moodleMayBeChanged;
@@ -112,6 +112,86 @@ public sealed class MoodleApplyException : Exception
                 ? $" Diagnostics (may contain session data; do not share publicly): {DiagnosticsDirectory}"
                 : "";
             return $"Moodle apply failed while {step}: {cause} {next}{diagnostics}";
+        }
+    }
+
+    public override string ToString()
+    {
+        return MoodleDiagnostics.Scrub(base.ToString(), _extraSecrets);
+    }
+
+    private static Exception SanitizeInnerException(Exception exception, IReadOnlyList<string> extraSecrets)
+    {
+        if (exception is MoodleAutomationException automation)
+        {
+            var scrubbedDetail = MoodleDiagnostics.Scrub(automation.Detail, extraSecrets);
+            var detailUnchanged = string.Equals(scrubbedDetail, automation.Detail, StringComparison.Ordinal);
+            if (detailUnchanged && ContainsNoSecrets(automation, extraSecrets))
+            {
+                return automation;
+            }
+            return new MoodleAutomationException(automation.Problem, detail: scrubbedDetail);
+        }
+        if (ContainsNoSecrets(exception, extraSecrets))
+        {
+            return exception;
+        }
+        var scrubbedMessage = MoodleDiagnostics.Scrub(exception.Message, extraSecrets);
+        var sanitizedInner = exception.InnerException is null
+            ? null
+            : SanitizeInnerException(exception.InnerException, extraSecrets);
+        if (exception is OperationCanceledException)
+        {
+            return new OperationCanceledException(scrubbedMessage, sanitizedInner);
+        }
+        var scrubbedStackTrace = exception.StackTrace is null
+            ? null
+            : MoodleDiagnostics.Scrub(exception.StackTrace, extraSecrets);
+        var originalTypeName = exception.GetType().FullName ?? exception.GetType().Name;
+        return new SanitizedException(
+            originalTypeName: originalTypeName,
+            message: scrubbedMessage,
+            stackTrace: scrubbedStackTrace,
+            innerException: sanitizedInner);
+    }
+
+    private static bool ContainsNoSecrets(Exception exception, IReadOnlyList<string> extraSecrets)
+    {
+        var fullText = exception.ToString();
+        var scrubbedFullText = MoodleDiagnostics.Scrub(fullText, extraSecrets);
+        if (!string.Equals(fullText, scrubbedFullText, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        var message = exception.Message;
+        var scrubbedMessage = MoodleDiagnostics.Scrub(message, extraSecrets);
+        if (!string.Equals(message, scrubbedMessage, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private sealed class SanitizedException(
+        string originalTypeName,
+        string message,
+        string? stackTrace,
+        Exception? innerException) : Exception(message, innerException)
+    {
+        public override string? StackTrace => stackTrace;
+
+        public override string ToString()
+        {
+            var result = Message.Length > 0 ? $"{originalTypeName}: {Message}" : originalTypeName;
+            if (InnerException is not null)
+            {
+                result = $"{result}{Environment.NewLine} ---> {InnerException}{Environment.NewLine}   --- End of inner exception stack trace ---";
+            }
+            if (!string.IsNullOrEmpty(stackTrace))
+            {
+                result = $"{result}{Environment.NewLine}{stackTrace}";
+            }
+            return result;
         }
     }
 }

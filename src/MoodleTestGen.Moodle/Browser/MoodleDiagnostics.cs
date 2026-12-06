@@ -107,7 +107,10 @@ internal sealed partial class MoodleDiagnostics
         {
             var html = await _page.ContentAsync();
             var htmlPath = Path.Combine(path1: directory, path2: "page.html");
-            await File.WriteAllTextAsync(path: htmlPath, contents: Scrub(html, _extraSecrets));
+            await File.WriteAllTextAsync(
+                path: htmlPath,
+                contents: Scrub(html, _extraSecrets),
+                cancellationToken: CancellationToken.None);
         });
         await CaptureAsync(problems, "trace.zip", async () =>
         {
@@ -153,7 +156,7 @@ internal sealed partial class MoodleDiagnostics
         };
         var json = report.ToJsonString(jsonOptions);
         var reportPath = Path.Combine(path1: directory, path2: "diagnostics.json");
-        await File.WriteAllTextAsync(path: reportPath, contents: json);
+        await File.WriteAllTextAsync(path: reportPath, contents: json, cancellationToken: CancellationToken.None);
         return directory;
     }
 
