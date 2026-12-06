@@ -14,11 +14,13 @@ public sealed class MoodleTestGenApp
     private readonly List<RegisteredQuiz> _quizzes = new();
     private readonly List<Action<PrintExamPipelineBuilder>> _printConfigurators = new();
     private readonly IConfiguration _configuration;
+    private readonly string? _printTemplateOverride;
 
-    private MoodleTestGenApp(string[] args, IConfiguration configuration)
+    private MoodleTestGenApp(string[] args, IConfiguration configuration, string? printTemplateOverride)
     {
         _args = args;
         _configuration = configuration;
+        _printTemplateOverride = printTemplateOverride;
     }
 
     public static MoodleTestGenApp CreateBuilder(
@@ -42,7 +44,11 @@ public sealed class MoodleTestGenApp
         var flagValues = FlagValues(args);
         builder.AddInMemoryCollection(flagValues);
         var configuration = builder.Build();
-        return new MoodleTestGenApp(args, configuration);
+        var printTemplateOverride = flagValues.TryGetValue("Print:TemplatePath", out var printTemplateFlag)
+            && !string.IsNullOrWhiteSpace(printTemplateFlag)
+                ? printTemplateFlag
+                : null;
+        return new MoodleTestGenApp(args, configuration, printTemplateOverride);
     }
 
     /// <summary>Registers app-wide configuration applied to the <c>print</c> pipeline for every quiz.</summary>
@@ -132,6 +138,7 @@ public sealed class MoodleTestGenApp
         {
             PrintConfigurators = _printConfigurators.ToArray(),
             QuizPrintConfigurators = quizPrintConfigurators,
+            PrintTemplateOverride = _printTemplateOverride,
         };
         var runner = new AppRunner<Commands>();
         runner.UseDependencyResolver(new AppStateResolver(state));
@@ -216,6 +223,7 @@ public sealed class MoodleTestGenApp
         public IReadOnlyList<Action<PrintExamPipelineBuilder>> PrintConfigurators { get; init; } = [];
         public IReadOnlyDictionary<string, Action<PrintExamPipelineBuilder>> QuizPrintConfigurators { get; init; } =
             new Dictionary<string, Action<PrintExamPipelineBuilder>>(StringComparer.OrdinalIgnoreCase);
+        public string? PrintTemplateOverride { get; init; }
     }
 
     private sealed class AppStateResolver(AppState state) : CommandDotNet.Builders.IDependencyResolver
@@ -380,9 +388,10 @@ public sealed class MoodleTestGenApp
                     {
                         configureQuizPrint(pipelineBuilder);
                     }
-                    if (cliTemplate is not null)
+                    var explicitTemplate = cliTemplate ?? state.PrintTemplateOverride;
+                    if (explicitTemplate is not null)
                     {
-                        pipelineBuilder.TemplatePath = cliTemplate;
+                        pipelineBuilder.TemplatePath = explicitTemplate;
                     }
                     if (cliDuration is { } explicitDuration)
                     {

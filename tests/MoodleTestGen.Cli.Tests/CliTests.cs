@@ -307,6 +307,60 @@ public sealed class CliTests
                 "--template",
                 missingCliTemplate,
             ]));
+
+            void ConfigureQuizTemplate(PrintExamPipelineBuilder builder)
+            {
+                builder.TemplatePath = quizTemplate;
+            }
+
+            var flagOverrideOutput = Path.Combine(path1: workspace, path2: "flag-out");
+            var missingFlagApp = MoodleTestGenApp.CreateBuilder(
+                args: ["print", "arithmetic", "--output", flagOverrideOutput, "--language", "en", "--print-template", missingCliTemplate],
+                contentRoot: workspace);
+            missingFlagApp.AddQuiz(
+                name: "arithmetic",
+                configure: ConfigureArithmeticQuiz,
+                configurePrint: ConfigureQuizTemplate);
+            var missingFlagRunner = missingFlagApp.CreateRunner();
+            Assert.ThrowsAny<Exception>(() => missingFlagRunner.RunInMem([
+                "print",
+                "arithmetic",
+                "--output",
+                flagOverrideOutput,
+                "--language",
+                "en",
+            ]));
+
+            var templateWinsOverFlagApp = MoodleTestGenApp.CreateBuilder(
+                args: [
+                    "print",
+                    "arithmetic",
+                    "--output",
+                    flagOverrideOutput,
+                    "--language",
+                    "en",
+                    "--print-template",
+                    missingCliTemplate,
+                    "--template",
+                    cliTemplate,
+                ],
+                contentRoot: workspace);
+            templateWinsOverFlagApp.AddQuiz(
+                name: "arithmetic",
+                configure: ConfigureArithmeticQuiz,
+                configurePrint: ConfigureQuizTemplate);
+            var templateWinsRunner = templateWinsOverFlagApp.CreateRunner();
+            var templateWinsResult = templateWinsRunner.RunInMem([
+                "print",
+                "arithmetic",
+                "--output",
+                flagOverrideOutput,
+                "--language",
+                "en",
+                "--template",
+                cliTemplate,
+            ]);
+            Assert.Equal(expected: 0, actual: templateWinsResult.ExitCode);
         }
         finally
         {

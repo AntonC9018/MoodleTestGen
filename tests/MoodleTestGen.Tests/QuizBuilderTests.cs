@@ -574,7 +574,8 @@ public sealed class QuizBuilderTests
         Assert.Equal(expected: 14.2857143m, actual: FirstCorrectFraction(7));
         Assert.Equal(expected: 12.5m, actual: FirstCorrectFraction(8));
         Assert.Equal(expected: 11.1111111m, actual: FirstCorrectFraction(9));
-        Assert.Equal(expected: 10m, actual: FirstCorrectFraction(11));
+        Assert.Equal(expected: 10m, actual: FirstCorrectFraction(10));
+        Assert.Equal(expected: 5m, actual: FirstCorrectFraction(20));
 
         var smallBuilder = new QuizBuilder();
         smallBuilder.Languages(Language.En);
@@ -586,6 +587,42 @@ public sealed class QuizBuilderTests
         });
         var smallQuiz = smallBuilder.Build();
         Assert.Equal(expected: new[] { 5m }, actual: GetMultiChoiceAnswerFractions(smallQuiz));
+    }
+
+    [Theory]
+    [InlineData(11)]
+    [InlineData(14)]
+    public void MultiChoiceRejectsRoundedCorrectDistributionThatDoesNotSumToFullCredit(int correctCount)
+    {
+        QuizBuilder CreateBuilder(bool round)
+        {
+            var builder = new QuizBuilder();
+            builder.Languages(Language.En);
+            builder.MultiChoice(question =>
+            {
+                question.Name($"n{correctCount}");
+                question.Scoring(new MultiChoiceScoring
+                {
+                    RoundToMoodleStandardFractions = round,
+                });
+                question.Question(text => text.Text("Pick all."));
+                for (var index = 0; index < correctCount; index++)
+                {
+                    question.Answer(answer => answer.Text($"Option {index}").Correct());
+                }
+            });
+            return builder;
+        }
+
+        var roundedBuilder = CreateBuilder(round: true);
+        var error = Assert.Throws<InvalidOperationException>(() => roundedBuilder.Build());
+        Assert.Contains(expectedSubstring: $"n{correctCount}", actualString: error.Message);
+        Assert.Contains(expectedSubstring: "instead of 100", actualString: error.Message);
+
+        var unroundedQuiz = CreateBuilder(round: false).Build();
+        var unroundedFractions = GetMultiChoiceAnswerFractions(unroundedQuiz);
+        Assert.Equal(expected: correctCount, actual: unroundedFractions.Length);
+        Assert.InRange(actual: unroundedFractions.Sum(), low: 99.999m, high: 100.001m);
     }
 
     [Fact]

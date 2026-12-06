@@ -216,6 +216,7 @@ public sealed record MultiChoice(string QuestionName, decimal QuestionGrade,
     public required TextInDifferentFormats PartiallyCorrectFeedback { get; init; }
     public required TextInDifferentFormats IncorrectFeedback { get; init; }
     internal bool HasMixedPositiveFractions { get; init; }
+    internal bool RequiresFullCreditPositiveSum { get; init; }
 }
 public sealed record Essay(string QuestionName, decimal QuestionGrade,
     OptionalQuestionId OverrideIdNumber = default)
@@ -563,9 +564,22 @@ public sealed class QuizBuilder
     }
     private static IEnumerable<string> Validate(QuizQuestion question, IEnumerable<Language> languages)
     {
-        if (question is MultiChoice multiChoice && multiChoice.HasMixedPositiveFractions)
+        if (question is MultiChoice multiChoice)
         {
-            yield return $"Multi-choice question '{question.Name}' cannot mix Correct() with explicit positive Fraction() values.";
+            if (multiChoice.HasMixedPositiveFractions)
+            {
+                yield return $"Multi-choice question '{question.Name}' cannot mix Correct() with explicit positive Fraction() values.";
+            }
+            else if (multiChoice.RequiresFullCreditPositiveSum && multiChoice.Answers.Any(answer => answer.Fraction > 0m))
+            {
+                var positiveSum = multiChoice.Answers
+                    .Where(answer => answer.Fraction > 0m)
+                    .Sum(answer => answer.Fraction);
+                if (Math.Abs(positiveSum - 100m) > 0.001m)
+                {
+                    yield return $"Multi-choice question '{question.Name}' positive answer fractions sum to {positiveSum} instead of 100 after Moodle standard rounding. Disable RoundToMoodleStandardFractions or use a supported answer distribution.";
+                }
+            }
         }
         foreach (var language in languages)
         {
@@ -815,6 +829,9 @@ public sealed class MultiChoiceBuilder
         }
         var hasMixedPositiveFractions = hasFlexCorrect && hasExplicitPositive;
         var single = !_multipleResponse && positiveCount == 1;
+        var requiresFullCreditPositiveSum = hasFlexCorrect
+            || !single
+            || _scoring.NegativeFractions == NegativeFractionMode.Scaled;
         var resolvedAnswers = new MultiChoiceAnswer[_answers.Count];
         for (var index = 0; index < _answers.Count; index++)
         {
@@ -844,6 +861,7 @@ public sealed class MultiChoiceBuilder
             PartiallyCorrectFeedback = _partial,
             IncorrectFeedback = _incorrect,
             HasMixedPositiveFractions = hasMixedPositiveFractions,
+            RequiresFullCreditPositiveSum = requiresFullCreditPositiveSum,
         };
     }
 
