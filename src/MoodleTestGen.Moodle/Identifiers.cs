@@ -402,7 +402,12 @@ internal static partial class CourseSectionNames
 
 internal static class QuestionBankNames
 {
-    /// <summary>Matches Moodle's <c>core_question\local\bank\question_bank_helper::BANK_NAME_MAX_LENGTH</c>.</summary>
+    /// <summary>
+    /// Matches Moodle's <c>core_question\local\bank\question_bank_helper::BANK_NAME_MAX_LENGTH</c>.
+    /// Checked against <see cref="string.Length"/> (UTF-16 code units) because Moodle's QuickForm
+    /// client-side <c>maxlength</c> rule (<c>HTML_QuickForm_Rule_Range</c>) tests JS <c>.length &gt; 255</c>
+    /// before form submission, which is at least as strict as PHP <c>core_text::strlen</c>.
+    /// </summary>
     public const int MaxLength = 255;
 
     public static StringComparer Comparer => StringComparer.OrdinalIgnoreCase;
@@ -412,6 +417,28 @@ internal static class QuestionBankNames
 
     /// <summary>Shared Question Bank names match case-insensitively after whitespace normalization.</summary>
     public static bool Equal(string first, string second) => CourseSectionNames.Equal(first: first, second: second);
+
+    /// <summary>
+    /// Moodle's <c>mod_qbank</c> form saves names with <c>PARAM_TEXT</c> and renders them via
+    /// <c>format_string</c>, which strips HTML tags (<c>&lt;...&gt;</c>) and rewrites <c>{mlang}</c>
+    /// filter blocks so the created bank would not match the requested name on read-back.
+    /// </summary>
+    public static bool ContainsUnsupportedMarkup(string value)
+    {
+        if (value.Contains('<', StringComparison.Ordinal))
+        {
+            return true;
+        }
+        if (value.Contains('>', StringComparison.Ordinal))
+        {
+            return true;
+        }
+        if (value.Contains("{mlang", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return false;
+    }
 }
 
 /// <summary>Normalized, case-insensitive lookup key for a shared Question Bank name.</summary>

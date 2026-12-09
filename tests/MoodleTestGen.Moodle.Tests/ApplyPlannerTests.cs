@@ -979,6 +979,18 @@ public sealed class ApplyPlannerTests
         var blocker = Assert.Single(plan.Blockers);
         Assert.Equal(expected: ApplyBlockerKind.InvalidSettings, actual: blocker.Kind);
         Assert.Contains(expectedSubstring: "255", actualString: blocker.Message);
+
+        foreach (var markupName in new[] { "Bank <A>", "Bank > B", "{mlang en}Exam{mlang}" })
+        {
+            var markupPlan = ApplyPlanner.Plan(
+                Fixtures.Request(quiz, questionBankName: markupName),
+                moodle.Snapshot());
+            Assert.False(markupPlan.IsReady);
+            Assert.False(markupPlan.QuestionBank.HasValue);
+            var markupBlocker = Assert.Single(markupPlan.Blockers);
+            Assert.Equal(expected: ApplyBlockerKind.InvalidSettings, actual: markupBlocker.Kind);
+            Assert.Contains(expectedSubstring: "markup", actualString: markupBlocker.Message);
+        }
     }
 
     [Fact]

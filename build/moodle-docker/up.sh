@@ -38,8 +38,8 @@ if ! compose exec -T webserver php admin/cli/cfg.php --name=version >/dev/null 2
         --adminuser="$ADMIN_USERNAME" \
         --adminpass="$ADMIN_PASSWORD" \
         --adminemail="admin@example.com" >&2
-    compose exec -T webserver php admin/cli/adhoc_task.php --execute >&2
 fi
+compose exec -T webserver php admin/cli/adhoc_task.php --execute >&2
 
 COURSE_ID="$(compose exec -T webserver php moodletestgen-create-course.php | tail -n 1 | tr -d '\r')"
 if [[ ! "$COURSE_ID" =~ ^[0-9]+$ ]]; then

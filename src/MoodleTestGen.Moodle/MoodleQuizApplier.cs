@@ -236,8 +236,14 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             {
                 var lengthMessage = string.Create(
                     CultureInfo.InvariantCulture,
-                    $"Planned Question Bank name exceeds Moodle's {QuestionBankNames.MaxLength}-character limit ({plannedBank.Name.Length} characters).");
+                    $"Planned Question Bank name exceeds Moodle's {QuestionBankNames.MaxLength}-character limit ({plannedBank.Name.Length} UTF-16 code units).");
                 throw new InvalidOperationException(lengthMessage);
+            }
+            if (plannedBank.WillCreate && QuestionBankNames.ContainsUnsupportedMarkup(plannedBank.Name))
+            {
+                var markupMessage =
+                    $"Planned Question Bank name '{plannedBank.Name}' contains '<', '>', or '{{mlang' markup that Moodle strips or rewrites when saving.";
+                throw new InvalidOperationException(markupMessage);
             }
             var expectedInspected = plannedBank.WillCreate
                 ? OptionalMoodleCourseModuleId.Null

@@ -158,8 +158,15 @@ public static class ApplyPlanner
             {
                 var lengthMessage = string.Create(
                     CultureInfo.InvariantCulture,
-                    $"Target shared Question Bank name exceeds Moodle's {QuestionBankNames.MaxLength}-character limit ({targetName.Length} characters). Specify a shorter name with --question-bank or QuestionBank.");
+                    $"Target shared Question Bank name exceeds Moodle's {QuestionBankNames.MaxLength}-character limit ({targetName.Length} UTF-16 code units). Specify a shorter name with --question-bank or QuestionBank.");
                 blockers.Add(new ApplyBlocker(Kind: ApplyBlockerKind.InvalidSettings, Message: lengthMessage));
+                return OptionalPlannedQuestionBank.Null;
+            }
+            if (QuestionBankNames.ContainsUnsupportedMarkup(targetName))
+            {
+                var markupMessage =
+                    $"Target shared Question Bank name '{targetName}' contains '<', '>', or '{{mlang' markup that Moodle strips or rewrites when saving. Specify a plain-text bank name with --question-bank or QuestionBank.";
+                blockers.Add(new ApplyBlocker(Kind: ApplyBlockerKind.InvalidSettings, Message: markupMessage));
                 return OptionalPlannedQuestionBank.Null;
             }
             return new PlannedQuestionBank(Name: targetName, ExistingId: OptionalMoodleCourseModuleId.Null);
