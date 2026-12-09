@@ -374,6 +374,8 @@ internal static partial class CourseSectionNames
 
 internal static class QuestionBankNames
 {
+    public static StringComparer Comparer => StringComparer.OrdinalIgnoreCase;
+
     /// <summary>Trims and collapses runs of whitespace to a single space.</summary>
     public static string Normalize(string value) => CourseSectionNames.Normalize(value);
 

@@ -838,4 +838,102 @@ public sealed class ApplyPlannerTests
             .ToArray();
         Assert.Empty(ApplyPlanner.FindCrossLanguageCollisions(sharedBankCleanPlans));
     }
+
+    [Fact]
+    public void CrossLanguageCollisionsUseCategoryPathsComparerAndExistingBankModuleIdentity()
+    {
+        // Greek lowercase sigma 'σ' and final sigma 'ς' compare equal under OrdinalIgnoreCase,
+        // even though ToLowerInvariant() keeps them distinct.
+        var sigmaBuilder = new QuizBuilder();
+        sigmaBuilder.Languages(Language.En, Language.Ro);
+        sigmaBuilder.XmlOptions(options =>
+        {
+            options.BaseCategory = new BaseCategoryPath("Quiz");
+            options.CategoryPathSelector = (baseCategory, _) =>
+                baseCategory.Value.EndsWith("/EN", StringComparison.OrdinalIgnoreCase)
+                    ? new FullCategoryPath("Shared/σ")
+                    : new FullCategoryPath("Shared/ς");
+        });
+        sigmaBuilder.QuestionSet("Set1", questions =>
+        {
+            questions.Essay(question =>
+            {
+                question.Name("explain");
+                question.Question(text => text.Text("Explain."));
+            });
+        });
+        var sigmaQuiz = sigmaBuilder.Build("SigmaExam");
+        var sharedBankFixtures = new Fixtures();
+        sharedBankFixtures.UseSharedQuestionBanks();
+        var sigmaSnapshot = sharedBankFixtures.Snapshot();
+        var sigmaPlans = sigmaQuiz.Languages
+            .Select(language => ApplyPlanner.Plan(
+                Fixtures.Request(sigmaQuiz, questionBankName: "Shared Bank") with
+                {
+                    Language = language,
+                    QuizTitle = MoodleApplyRequest.DefaultQuizTitle(sigmaQuiz, language),
+                },
+                sigmaSnapshot))
+            .ToArray();
+        var sigmaCollisions = ApplyPlanner.FindCrossLanguageCollisions(sigmaPlans);
+        Assert.Contains(sigmaCollisions, message => message.Contains("both import questions into category", StringComparison.Ordinal));
+        Assert.Contains(sigmaCollisions, message => message.Contains("both plan question idnumber(s)", StringComparison.Ordinal));
+
+        // Two language plans resolving the same existing mod_qbank cmid under different captured names
+        // (e.g., bank renamed between per-language preflights) must still be grouped by module ID.
+        var renamedBuilder = new QuizBuilder();
+        renamedBuilder.Languages(Language.En, Language.Ro);
+        renamedBuilder.XmlOptions(options =>
+        {
+            options.BaseCategory = new BaseCategoryPath("Quiz");
+            options.CategoryPathSelector = (_, set) => new FullCategoryPath($"Shared/{set.Name}");
+        });
+        renamedBuilder.QuestionSet("Set1", questions =>
+        {
+            questions.Essay(question =>
+            {
+                question.Name("explain");
+                question.Question(text => text.Text("Explain."));
+            });
+        });
+        var renamedQuiz = renamedBuilder.Build("Exam");
+
+        var enFixtures = new Fixtures();
+        enFixtures.QuestionBank(name: "Exam (EN)", id: 55, inspected: true);
+        var enPlan = ApplyPlanner.Plan(
+            Fixtures.Request(renamedQuiz, questionBankName: "Exam (EN)") with
+            {
+                Language = Language.En,
+                QuizTitle = "Exam (EN)",
+            },
+            enFixtures.Snapshot());
+
+        var roSameCmidFixtures = new Fixtures();
+        roSameCmidFixtures.QuestionBank(name: "Exam (RO)", id: 55, inspected: true);
+        var roSameCmidPlan = ApplyPlanner.Plan(
+            Fixtures.Request(renamedQuiz, questionBankName: "Exam (RO)") with
+            {
+                Language = Language.Ro,
+                QuizTitle = "Exam (RO)",
+            },
+            roSameCmidFixtures.Snapshot());
+
+        var sameModuleCollisions = ApplyPlanner.FindCrossLanguageCollisions([enPlan, roSameCmidPlan]);
+        Assert.Contains(sameModuleCollisions, message => message.Contains("both import questions into category", StringComparison.Ordinal));
+        Assert.Contains(sameModuleCollisions, message => message.Contains("both plan question idnumber(s)", StringComparison.Ordinal));
+
+        // Genuinely separate existing mod_qbank cmids remain independent.
+        var roOtherCmidFixtures = new Fixtures();
+        roOtherCmidFixtures.QuestionBank(name: "Exam (RO)", id: 56, inspected: true);
+        var roOtherCmidPlan = ApplyPlanner.Plan(
+            Fixtures.Request(renamedQuiz, questionBankName: "Exam (RO)") with
+            {
+                Language = Language.Ro,
+                QuizTitle = "Exam (RO)",
+            },
+            roOtherCmidFixtures.Snapshot());
+
+        var separateModuleCollisions = ApplyPlanner.FindCrossLanguageCollisions([enPlan, roOtherCmidPlan]);
+        Assert.Empty(separateModuleCollisions);
+    }
 }

@@ -182,6 +182,8 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         List<MoodleApplyRequest> Requests,
         MoodleConnectionOptions Options);
 
+    private readonly record struct ConfiguredSeedErrors(string? CourseIdError, string? SectionError);
+
     internal ApplyInputs CreateApplyInputs(
         MoodleApplyArguments arguments,
         List<string> errors)
@@ -194,7 +196,8 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         }
 
         var builder = new MoodleApplyBuilder();
-        var hasCourseIdError = SeedFromConfiguration(builder, errors);
+        var seedErrors = SeedFromConfiguration(builder);
+        builder.ResetOverrideTracking();
 
         foreach (var configureMoodle in state.MoodleConfigurators)
         {
@@ -210,18 +213,31 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
 
         var titleFromCli = arguments.Title is not null;
         var questionBankFromCli = arguments.QuestionBank is not null;
+        var hasCliCourseOption = arguments.Course is not null;
+        var hasCliSectionOption =
+            arguments.Section is not null || arguments.SectionId is not null || arguments.SectionName is not null;
         ApplyCliOverrides(
             builder: builder,
             arguments: arguments,
-            hasCourseIdError: ref hasCourseIdError,
             errors: errors);
 
-        var options = BuildConnectionOptions(builder, errors);
-
-        if (builder.CourseId is null && !hasCourseIdError)
+        var courseIdWasOverridden = builder.CourseIdWasAssigned || hasCliCourseOption;
+        if (seedErrors.CourseIdError is not null && !courseIdWasOverridden)
+        {
+            errors.Add(seedErrors.CourseIdError);
+        }
+        else if (builder.CourseId is null && !hasCliCourseOption)
         {
             errors.Add("Set the Moodle course id with --course or Moodle:CourseId (or ConfigureMoodle).");
         }
+
+        var sectionWasOverridden = builder.SectionWasAssigned || hasCliSectionOption;
+        if (seedErrors.SectionError is not null && !sectionWasOverridden)
+        {
+            errors.Add(seedErrors.SectionError);
+        }
+
+        var options = BuildConnectionOptions(builder, errors);
 
         if (builder.QuestionBank is not null && string.IsNullOrWhiteSpace(builder.QuestionBank))
         {
@@ -262,7 +278,7 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         return new ApplyInputs(Requests: requests, Options: options);
     }
 
-    private bool SeedFromConfiguration(MoodleApplyBuilder builder, List<string> errors)
+    private ConfiguredSeedErrors SeedFromConfiguration(MoodleApplyBuilder builder)
     {
         var configuration = state.Configuration;
         builder.BaseUrl = NonEmpty(configuration["Moodle:BaseUrl"]);
@@ -275,7 +291,7 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         {
             builder.QuestionBank = configuredQuestionBank;
         }
-        var hasCourseIdError = false;
+        string? courseIdError = null;
         var configuredCourseId = configuration["Moodle:CourseId"];
         if (!string.IsNullOrWhiteSpace(configuredCourseId))
         {
@@ -286,22 +302,20 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
                 result: out var courseId);
             if (!parsed || courseId <= 1)
             {
-                errors.Add("Moodle:CourseId must be an integer greater than 1.");
-                hasCourseIdError = true;
+                courseIdError = "Moodle:CourseId must be an integer greater than 1.";
             }
             else
             {
                 builder.CourseId = courseId;
             }
         }
-        builder.Section = ResolveConfiguredSectionSelector(errors);
-        return hasCourseIdError;
+        builder.Section = ResolveConfiguredSectionSelector(out var sectionError);
+        return new ConfiguredSeedErrors(CourseIdError: courseIdError, SectionError: sectionError);
     }
 
     private void ApplyCliOverrides(
         MoodleApplyBuilder builder,
         MoodleApplyArguments arguments,
-        ref bool hasCourseIdError,
         List<string> errors)
     {
         if (state.MoodleBaseUrlOverride is not null)
@@ -322,7 +336,6 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
             if (arguments.Course <= 1)
             {
                 errors.Add("--course must be an integer greater than 1.");
-                hasCourseIdError = true;
             }
             else
             {
@@ -531,8 +544,9 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         return null;
     }
 
-    private MoodleSectionSelector ResolveConfiguredSectionSelector(List<string> errors)
+    private MoodleSectionSelector ResolveConfiguredSectionSelector(out string? error)
     {
+        error = null;
         var configuredNumber = NonEmpty(state.Configuration["Moodle:Section"]);
         var configuredId = NonEmpty(state.Configuration["Moodle:SectionId"]);
         var configuredName = NonEmpty(state.Configuration["Moodle:SectionName"]);
@@ -555,7 +569,7 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         }
         if (configuredCount > 1)
         {
-            errors.Add("Configure at most one of Moodle:Section, Moodle:SectionId, or Moodle:SectionName.");
+            error = "Configure at most one of Moodle:Section, Moodle:SectionId, or Moodle:SectionName.";
             return MoodleSectionSelector.Default;
         }
         if (configuredNumber is not null)
@@ -567,7 +581,7 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
                 result: out var sectionNumber);
             if (!parsed || sectionNumber < 0)
             {
-                errors.Add("Moodle:Section must be a non-negative integer.");
+                error = "Moodle:Section must be a non-negative integer.";
                 return MoodleSectionSelector.Default;
             }
             return MoodleSectionSelector.ByNumber(new MoodleCourseSection(sectionNumber));
@@ -581,7 +595,7 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
                 result: out var sectionId);
             if (!parsed || sectionId <= 0)
             {
-                errors.Add("Moodle:SectionId must be a positive integer.");
+                error = "Moodle:SectionId must be a positive integer.";
                 return MoodleSectionSelector.Default;
             }
             return MoodleSectionSelector.ById(new MoodleSectionId(sectionId));

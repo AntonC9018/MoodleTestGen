@@ -292,27 +292,24 @@ internal static class MoodleSelectors
     /// <summary>Moodle 5.0+ question/banks.php and mod/qbank/mod_form.php.</summary>
     internal static class QuestionBanks
     {
-        public const string BankLinks =
-            "#region-main a[href*=\"/mod/qbank/view.php\"], #region-main a[href*=\"/question/edit.php\"]";
+        public const string BankItems =
+            "#region-main .shared-banks .question-banks-list li";
 
         /// <summary>
-        /// Reads shared <c>mod_qbank</c> links strictly by link path (<c>/mod/qbank/view.php?id=</c>
-        /// or <c>/question/edit.php?cmid=</c>), excluding links inside <c>.private-banks</c> or
-        /// pointing to <c>/mod/quiz/view.php</c>, and skipping icon-only links with empty text.
+        /// Reads each shared <c>mod_qbank</c> entry's canonical title link from
+        /// <c>question/templates/question_banks_list.mustache</c>, ignoring icon links,
+        /// <c>.manage-bank-actions</c>, and any links inside user-authored descriptions.
         /// </summary>
         public const string ReadSharedBanksScript = $$"""
-            (links) => {
+            (items) => {
                 const stripHiddenText = {{StripHiddenTextScript}};
                 const seen = new Map();
-                for (const link of links) {
-                    if (link.closest('.private-banks')) {
-                        continue;
-                    }
+                const parseCmid = (link) => {
                     let url;
                     try {
                         url = new URL(link.href, document.baseURI);
                     } catch {
-                        continue;
+                        return 0;
                     }
                     let cmid = 0;
                     if (url.pathname.endsWith('/mod/qbank/view.php')) {
@@ -320,17 +317,33 @@ internal static class MoodleSelectors
                     } else if (url.pathname.endsWith('/question/edit.php')) {
                         cmid = Number(url.searchParams.get('cmid'));
                     } else {
+                        return 0;
+                    }
+                    return Number.isInteger(cmid) && cmid > 0 ? cmid : 0;
+                };
+                for (const item of items) {
+                    if (item.closest('.private-banks')) {
                         continue;
                     }
-                    if (!Number.isInteger(cmid) || cmid <= 0) {
-                        continue;
+                    let candidates = item.querySelectorAll(
+                        ':scope > div:not(.activityiconcontainer):not(.manage-bank-actions) > a'
+                    );
+                    if (candidates.length === 0) {
+                        candidates = item.querySelectorAll(':scope > a');
                     }
-                    const name = stripHiddenText(link).replace(/\s+/g, ' ').trim();
-                    if (!name) {
-                        continue;
-                    }
-                    if (!seen.has(cmid)) {
-                        seen.set(cmid, name);
+                    for (const link of candidates) {
+                        const cmid = parseCmid(link);
+                        if (cmid <= 0) {
+                            continue;
+                        }
+                        const name = stripHiddenText(link).replace(/\s+/g, ' ').trim();
+                        if (!name) {
+                            continue;
+                        }
+                        if (!seen.has(cmid)) {
+                            seen.set(cmid, name);
+                        }
+                        break;
                     }
                 }
                 return Array.from(seen, ([cmid, name]) => ({ cmid, name }));

@@ -783,6 +783,56 @@ public sealed class MoodleCliTests
         Assert.Equal(expected: "CLI Override Title", actual: request.QuizTitle);
     }
 
+    [Fact]
+    public void HigherPriorityOverridesSuppressInvalidConfiguredCourseIdAndSectionErrors()
+    {
+        var invalidConfig = new Dictionary<string, string?>
+        {
+            ["Moodle:CourseId"] = "invalid",
+            ["Moodle:Section"] = "-2",
+        };
+
+        var cliOverridden = CreateApplyInputs(
+            configuration: invalidConfig,
+            arguments: new MoodleApplyArguments
+            {
+                Quiz = "exam",
+                Course = 5,
+                Section = 1,
+            });
+        var cliRequest = Assert.Single(cliOverridden.Requests);
+        Assert.Equal(expected: new MoodleCourseId(5), actual: cliRequest.CourseId);
+        var expectedCliSection = MoodleSectionSelector.ByNumber(new MoodleCourseSection(1));
+        Assert.Equal(expected: expectedCliSection, actual: cliRequest.Section);
+
+        var builderOverridden = CreateApplyInputs(
+            configuration: invalidConfig,
+            arguments: new MoodleApplyArguments
+            {
+                Quiz = "exam",
+            },
+            appConfigure: app =>
+            {
+                app.ConfigureMoodle(m =>
+                {
+                    m.CourseId = 9;
+                    m.Section = MoodleSectionSelector.Default;
+                });
+            });
+        var builderRequest = Assert.Single(builderOverridden.Requests);
+        Assert.Equal(expected: new MoodleCourseId(9), actual: builderRequest.CourseId);
+        Assert.Equal(expected: MoodleSectionSelector.Default, actual: builderRequest.Section);
+
+        var unoverridden = TryCreateApplyInputs(
+            configuration: invalidConfig,
+            arguments: new MoodleApplyArguments
+            {
+                Quiz = "exam",
+            });
+        Assert.Contains(unoverridden.Errors, error => error.Contains("Moodle:CourseId", StringComparison.Ordinal));
+        Assert.Contains(unoverridden.Errors, error => error.Contains("Moodle:Section", StringComparison.Ordinal));
+    }
+
     private static AppRunnerResult Run(params string[] arguments)
     {
         var configuration = new Dictionary<string, string?>

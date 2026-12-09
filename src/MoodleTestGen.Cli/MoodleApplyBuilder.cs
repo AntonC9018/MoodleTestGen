@@ -45,8 +45,18 @@ public sealed class QuizRegistrationBuilder
 public sealed class MoodleApplyBuilder
 {
     private OptionalMoodleCourseId _courseId;
+    private MoodleSectionSelector _section = MoodleSectionSelector.Default;
     private string? _title;
     private Func<Quiz, Language, string>? _titleFunc;
+
+    internal bool CourseIdWasAssigned { get; private set; }
+    internal bool SectionWasAssigned { get; private set; }
+
+    internal void ResetOverrideTracking()
+    {
+        CourseIdWasAssigned = false;
+        SectionWasAssigned = false;
+    }
 
     /// <summary>The Moodle site root URL, e.g. <c>https://moodle.example.edu</c>.</summary>
     public string? BaseUrl { get; set; }
@@ -83,11 +93,23 @@ public sealed class MoodleApplyBuilder
     public int? CourseId
     {
         get => _courseId.HasValue ? _courseId.ValueOrThrow.Value : null;
-        set => _courseId = value.HasValue ? new MoodleCourseId(value.Value) : OptionalMoodleCourseId.Null;
+        set
+        {
+            _courseId = value.HasValue ? new MoodleCourseId(value.Value) : OptionalMoodleCourseId.Null;
+            CourseIdWasAssigned = true;
+        }
     }
 
     /// <summary>Target course section selector; defaults to section 0 (<see cref="MoodleSectionSelector.Default"/>).</summary>
-    public MoodleSectionSelector Section { get; set; } = MoodleSectionSelector.Default;
+    public MoodleSectionSelector Section
+    {
+        get => _section;
+        set
+        {
+            _section = value;
+            SectionWasAssigned = true;
+        }
+    }
 
     /// <summary>
     /// Optional Moodle 5.0+ shared Question Bank name. When <c>null</c>, defaults to the requested quiz title.

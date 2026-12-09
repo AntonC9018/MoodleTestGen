@@ -22,11 +22,113 @@ public sealed record MoodleApplyResult(
 public sealed class MoodleQuizApplier : IAsyncDisposable
 {
     private readonly record struct CreatedBankKey(MoodleCourseId CourseId, string NormalizedName);
+
+    private sealed class CreatedBankKeyComparer : IEqualityComparer<CreatedBankKey>
+    {
+        public static readonly CreatedBankKeyComparer Instance = new();
+
+        public bool Equals(CreatedBankKey x, CreatedBankKey y)
+        {
+            return x.CourseId == y.CourseId
+                && QuestionBankNames.Comparer.Equals(x.NormalizedName, y.NormalizedName);
+        }
+
+        public int GetHashCode(CreatedBankKey obj)
+        {
+            var hash = new HashCode();
+            hash.Add(obj.CourseId);
+            hash.Add(obj.NormalizedName, QuestionBankNames.Comparer);
+            return hash.ToHashCode();
+        }
+    }
+
+    internal readonly record struct SiteBankKey(
+        string Authority,
+        string Path,
+        MoodleCourseId CourseId,
+        string NormalizedName)
+    {
+        public static SiteBankKey From(Uri baseUrl, MoodleCourseId courseId, string name)
+        {
+            var authority = baseUrl.GetLeftPart(UriPartial.Authority);
+            var path = baseUrl.AbsolutePath.TrimEnd('/');
+            var normalizedName = QuestionBankNames.Normalize(name);
+            return new SiteBankKey(
+                Authority: authority,
+                Path: path,
+                CourseId: courseId,
+                NormalizedName: normalizedName);
+        }
+    }
+
+    private sealed class SiteBankKeyComparer : IEqualityComparer<SiteBankKey>
+    {
+        public static readonly SiteBankKeyComparer Instance = new();
+
+        public bool Equals(SiteBankKey x, SiteBankKey y)
+        {
+            if (x.CourseId != y.CourseId)
+            {
+                return false;
+            }
+            if (!StringComparer.OrdinalIgnoreCase.Equals(x.Authority, y.Authority))
+            {
+                return false;
+            }
+            if (!StringComparer.Ordinal.Equals(x.Path, y.Path))
+            {
+                return false;
+            }
+            if (!QuestionBankNames.Comparer.Equals(x.NormalizedName, y.NormalizedName))
+            {
+                return false;
+            }
+            return true;
+        }
+
+        public int GetHashCode(SiteBankKey obj)
+        {
+            var hash = new HashCode();
+            hash.Add(obj.Authority, StringComparer.OrdinalIgnoreCase);
+            hash.Add(obj.Path, StringComparer.Ordinal);
+            hash.Add(obj.CourseId);
+            hash.Add(obj.NormalizedName, QuestionBankNames.Comparer);
+            return hash.ToHashCode();
+        }
+    }
+
+    private sealed class BankCreationLockEntry
+    {
+        public SemaphoreSlim Gate { get; } = new(initialCount: 1, maxCount: 1);
+        public int RefCount;
+    }
+
+    private sealed class BankCreationLockReleaser(SiteBankKey key, BankCreationLockEntry entry) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            entry.Gate.Release();
+            ReleaseBankCreationLockEntry(key, entry);
+        }
+    }
+
+    private static readonly Lock BankCreationLocksGuard = new();
+    private static readonly Dictionary<SiteBankKey, BankCreationLockEntry> BankCreationLocks =
+        new(SiteBankKeyComparer.Instance);
+
     private readonly record struct ResolvedQuestionBank(QuestionBankLocation Location, bool Created);
 
     private readonly MoodleBrowserSession _session;
     private readonly SemaphoreSlim _operationGate = new(initialCount: 1, maxCount: 1);
-    private readonly Dictionary<CreatedBankKey, QuestionBankLocation> _createdBanks = new();
+    private readonly Dictionary<CreatedBankKey, QuestionBankLocation> _createdBanks =
+        new(CreatedBankKeyComparer.Instance);
     private bool _moodleMayBeChanged;
     private bool _disposed;
 
@@ -289,6 +391,12 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             return new ResolvedQuestionBank(Location: cachedLocation, Created: false);
         }
 
+        var siteBankKey = SiteBankKey.From(
+            baseUrl: _session.Options.BaseUrl,
+            courseId: request.CourseId,
+            name: plannedBank.Name);
+        using var bankCreationLock = await AcquireBankCreationLockAsync(siteBankKey, cancellationToken);
+
         await RunStepAsync(
             MoodleApplyStep.ReadQuestionBanks,
             async () =>
@@ -340,12 +448,52 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         return new ResolvedQuestionBank(Location: createdLocation, Created: true);
     }
 
-    private static CreatedBankKey CreateBankKey(MoodleCourseId courseId, string name)
+    internal static async Task<IDisposable> AcquireBankCreationLockAsync(
+        SiteBankKey key,
+        CancellationToken cancellationToken)
     {
-        var normalized = QuestionBankNames.Normalize(name)
-            .ToLowerInvariant();
-        return new CreatedBankKey(CourseId: courseId, NormalizedName: normalized);
+        BankCreationLockEntry entry;
+        lock (BankCreationLocksGuard)
+        {
+            if (!BankCreationLocks.TryGetValue(key, out entry!))
+            {
+                entry = new BankCreationLockEntry();
+                BankCreationLocks[key] = entry;
+            }
+            entry.RefCount++;
+        }
+        try
+        {
+            await entry.Gate.WaitAsync(cancellationToken);
+        }
+        catch
+        {
+            ReleaseBankCreationLockEntry(key, entry);
+            throw;
+        }
+        return new BankCreationLockReleaser(key, entry);
     }
+
+    private static void ReleaseBankCreationLockEntry(SiteBankKey key, BankCreationLockEntry entry)
+    {
+        var shouldDispose = false;
+        lock (BankCreationLocksGuard)
+        {
+            entry.RefCount--;
+            if (entry.RefCount == 0)
+            {
+                BankCreationLocks.Remove(key);
+                shouldDispose = true;
+            }
+        }
+        if (shouldDispose)
+        {
+            entry.Gate.Dispose();
+        }
+    }
+
+    private static CreatedBankKey CreateBankKey(MoodleCourseId courseId, string name) =>
+        new(CourseId: courseId, NormalizedName: QuestionBankNames.Normalize(name));
 
     private async Task<ResolvedIds> ImportAndResolveAsync(
         ApplyPlan plan,

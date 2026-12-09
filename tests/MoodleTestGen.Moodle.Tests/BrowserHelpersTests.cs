@@ -1049,6 +1049,45 @@ public sealed class BrowserHelpersTests
         Assert.Contains(expectedSubstring: "contextid", actualString: MoodleSelectors.Page.ReadConfigScript);
     }
 
+    [Fact]
+    public void QuestionBanksPageRejectsNamesLongerThanMoodleLimit()
+    {
+        var maxLengthName = new string(c: 'a', count: QuestionBanksPage.MaxBankNameLength);
+        QuestionBanksPage.ValidateBankNameLength(maxLengthName);
+
+        var tooLongName = new string(c: 'a', count: QuestionBanksPage.MaxBankNameLength + 1);
+        var error = Assert.Throws<MoodleAutomationException>(() => QuestionBanksPage.ValidateBankNameLength(tooLongName));
+        Assert.Equal(expected: MoodleProblem.MoodleError, actual: error.Problem);
+        Assert.Contains(expectedSubstring: "255", actualString: error.Detail);
+    }
+
+    [Fact]
+    public async Task BankCreationLockSerializesSameSiteCourseBankAndAllowsDistinctBanks()
+    {
+        var baseUrl = new Uri("https://moodle.example.edu/sub/");
+        var upperBaseUrl = new Uri("https://MOODLE.EXAMPLE.EDU/sub");
+        var course = new MoodleCourseId(5);
+        var firstKey = MoodleQuizApplier.SiteBankKey.From(baseUrl: baseUrl, courseId: course, name: "Shared  Bank");
+        var sameKey = MoodleQuizApplier.SiteBankKey.From(baseUrl: upperBaseUrl, courseId: course, name: "shared bank");
+        var otherKey = MoodleQuizApplier.SiteBankKey.From(baseUrl: baseUrl, courseId: course, name: "Other Bank");
+
+        var firstHandle = await MoodleQuizApplier.AcquireBankCreationLockAsync(firstKey, CancellationToken.None);
+        try
+        {
+            using var otherHandle = await MoodleQuizApplier.AcquireBankCreationLockAsync(otherKey, CancellationToken.None);
+
+            var secondAcquire = MoodleQuizApplier.AcquireBankCreationLockAsync(sameKey, CancellationToken.None);
+            Assert.False(secondAcquire.IsCompleted);
+
+            firstHandle.Dispose();
+            using var secondHandle = await secondAcquire.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            firstHandle.Dispose();
+        }
+    }
+
     private static void WriteZipTextEntry(ZipArchive archive, string entryName, string content)
     {
         var entry = archive.CreateEntry(entryName);

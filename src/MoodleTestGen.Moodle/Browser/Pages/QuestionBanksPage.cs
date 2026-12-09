@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Selectors = MoodleTestGen.Moodle.Browser.MoodleSelectors.QuestionBanks;
 
@@ -13,6 +14,9 @@ internal sealed record CourseQuestionBanks(
 /// </summary>
 internal sealed class QuestionBanksPage(MoodleBrowserSession session)
 {
+    /// <summary>Matches Moodle's <c>core_question\local\bank\question_bank_helper::BANK_NAME_MAX_LENGTH</c>.</summary>
+    internal const int MaxBankNameLength = 255;
+
     public async Task<CourseQuestionBanks> ReadAsync(
         MoodleCourseId courseId,
         CancellationToken cancellationToken = default)
@@ -40,9 +44,9 @@ internal sealed class QuestionBanksPage(MoodleBrowserSession session)
                 detail: "M.cfg.courseContextId is missing or non-positive.");
         }
         var course = new MoodleCourse(Id: courseId, Context: config.CourseContextId.ValueOrThrow);
-        var links = session.Page.Locator(Selectors.BankLinks);
+        var items = session.Page.Locator(Selectors.BankItems);
         var payload = await TaskCancellation.AwaitAsync(
-            links.EvaluateAllAsync<JsonElement>(Selectors.ReadSharedBanksScript),
+            items.EvaluateAllAsync<JsonElement>(Selectors.ReadSharedBanksScript),
             cancellationToken);
         var banks = ParseSharedBanks(payload);
         return new CourseQuestionBanks(Course: course, Banks: banks);
@@ -53,6 +57,7 @@ internal sealed class QuestionBanksPage(MoodleBrowserSession session)
         string name,
         CancellationToken cancellationToken = default)
     {
+        ValidateBankNameLength(name);
         await session.GotoAsync(
             relativeUrl: MoodleUrls.NewQuestionBank(courseId),
             expectedPageId: MoodleSelectors.PageIds.QuestionBankModEdit,
@@ -85,6 +90,17 @@ internal sealed class QuestionBanksPage(MoodleBrowserSession session)
         {
             var message = await TaskCancellation.AwaitAsync(fatalError.First.InnerTextAsync(), cancellationToken);
             throw new MoodleAutomationException(MoodleProblem.MoodleError, detail: message.Trim());
+        }
+    }
+
+    internal static void ValidateBankNameLength(string name)
+    {
+        if (name.Length > MaxBankNameLength)
+        {
+            var detail = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Question Bank name exceeds Moodle's {MaxBankNameLength}-character limit ({name.Length} characters).");
+            throw new MoodleAutomationException(MoodleProblem.MoodleError, detail: detail);
         }
     }
 

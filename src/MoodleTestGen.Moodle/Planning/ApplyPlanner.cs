@@ -148,14 +148,14 @@ public static class ApplyPlanner
             return [];
         }
         var collisions = new List<string>();
-        var importCategoryOwners = new Dictionary<BankCategoryKey, Language>();
+        var importCategoryOwners = new Dictionary<BankCategoryKey, Language>(BankCategoryKeyComparer.Instance);
         var quizTitleOwners = new Dictionary<string, Language>(StringComparer.OrdinalIgnoreCase);
-        var categoryIdOwners = new Dictionary<BankCategoryKey, Dictionary<string, Language>>();
+        var categoryIdOwners = new Dictionary<BankCategoryKey, Dictionary<string, Language>>(BankCategoryKeyComparer.Instance);
 
         foreach (var plan in plans)
         {
             var language = plan.Request.Language;
-            var bankScope = BankScopeKey(plan);
+            var bankScope = BankScopeFor(plan);
             var importCategories = plan.Questions
                 .Where(question => question.IsImported)
                 .Select(question => question.Category.Value)
@@ -164,7 +164,7 @@ public static class ApplyPlanner
             {
                 var scopeKey = new BankCategoryKey(
                     BankScope: bankScope,
-                    Category: category.ToLowerInvariant());
+                    Category: category);
                 if (importCategoryOwners.TryGetValue(scopeKey, out var firstLanguage))
                 {
                     const string hint =
@@ -192,21 +192,21 @@ public static class ApplyPlanner
                 quizTitleOwners[normalizedTitle] = language;
             }
 
-            var duplicateIdsByTarget = new Dictionary<(Language FirstLanguage, string Category), List<string>>();
-            var seenInPlan = new HashSet<(string Category, string IdNumber)>();
+            var duplicateIdsByTarget = new Dictionary<LanguageCategoryKey, List<string>>(LanguageCategoryKeyComparer.Instance);
+            var seenInPlan = new HashSet<CategoryIdKey>(CategoryIdKeyComparer.Instance);
             foreach (var planned in plan.Questions)
             {
                 Debug.Assert(planned.Question.IdNumber.HasValue, "Built quiz questions always have an idnumber.");
                 var category = planned.Category.Value;
                 var idNumber = planned.Question.IdNumber.Value.Value;
-                var normalizedCategory = category.ToLowerInvariant();
-                if (!seenInPlan.Add((normalizedCategory, idNumber.ToLowerInvariant())))
+                var categoryIdKey = new CategoryIdKey(Category: category, IdNumber: idNumber);
+                if (!seenInPlan.Add(categoryIdKey))
                 {
                     continue;
                 }
                 var scopeKey = new BankCategoryKey(
                     BankScope: bankScope,
-                    Category: normalizedCategory);
+                    Category: category);
                 if (!categoryIdOwners.TryGetValue(scopeKey, out var idOwners))
                 {
                     idOwners = new Dictionary<string, Language>(StringComparer.OrdinalIgnoreCase);
@@ -214,7 +214,7 @@ public static class ApplyPlanner
                 }
                 if (idOwners.TryGetValue(idNumber, out var firstIdLanguage))
                 {
-                    var key = (firstIdLanguage, category);
+                    var key = new LanguageCategoryKey(FirstLanguage: firstIdLanguage, Category: category);
                     if (!duplicateIdsByTarget.TryGetValue(key, out var ids))
                     {
                         ids = [];
@@ -227,32 +227,157 @@ public static class ApplyPlanner
                     idOwners[idNumber] = language;
                 }
             }
-            foreach (var ((firstIdLanguage, category), ids) in duplicateIdsByTarget)
+            foreach (var (targetKey, ids) in duplicateIdsByTarget)
             {
                 var idList = string.Join(separator: ", ", values: ids);
                 const string hint =
                     "Ensure CategoryPathSelector separates languages, or apply one language at a time with --language.";
                 var bankSuffix = BankScopeSuffix(plan);
-                var message = $"Languages '{firstIdLanguage}' and '{language}' both plan question idnumber(s) ({idList}) in category '{category}'{bankSuffix}. {hint}";
+                var message = $"Languages '{targetKey.FirstLanguage}' and '{language}' both plan question idnumber(s) ({idList}) in category '{targetKey.Category}'{bankSuffix}. {hint}";
                 collisions.Add(message);
             }
         }
         return collisions;
     }
 
-    private readonly record struct BankCategoryKey(string BankScope, string Category);
+    private enum BankScopeKind
+    {
+        Course,
+        ExistingModule,
+        PlannedModule,
+    }
 
-    private static string BankScopeKey(ApplyPlan plan)
+    private readonly record struct BankScope(
+        BankScopeKind Kind,
+        MoodleCourseId CourseId,
+        OptionalMoodleCourseModuleId ModuleId,
+        string PlannedName);
+
+    private readonly record struct BankCategoryKey(BankScope BankScope, string Category);
+
+    private readonly record struct CategoryIdKey(string Category, string IdNumber);
+
+    private readonly record struct LanguageCategoryKey(Language FirstLanguage, string Category);
+
+    private sealed class BankScopeComparer : IEqualityComparer<BankScope>
+    {
+        public static readonly BankScopeComparer Instance = new();
+
+        public bool Equals(BankScope x, BankScope y)
+        {
+            if (x.Kind != y.Kind)
+            {
+                return false;
+            }
+            if (x.CourseId != y.CourseId)
+            {
+                return false;
+            }
+            if (x.ModuleId != y.ModuleId)
+            {
+                return false;
+            }
+            if (!QuestionBankNames.Comparer.Equals(x.PlannedName, y.PlannedName))
+            {
+                return false;
+            }
+            return true;
+        }
+
+        public int GetHashCode(BankScope obj)
+        {
+            var hash = new HashCode();
+            hash.Add(obj.Kind);
+            hash.Add(obj.CourseId);
+            hash.Add(obj.ModuleId);
+            hash.Add(obj.PlannedName, QuestionBankNames.Comparer);
+            return hash.ToHashCode();
+        }
+    }
+
+    private sealed class BankCategoryKeyComparer : IEqualityComparer<BankCategoryKey>
+    {
+        public static readonly BankCategoryKeyComparer Instance = new();
+
+        public bool Equals(BankCategoryKey x, BankCategoryKey y)
+        {
+            return BankScopeComparer.Instance.Equals(x.BankScope, y.BankScope)
+                && CategoryPaths.Comparer.Equals(x.Category, y.Category);
+        }
+
+        public int GetHashCode(BankCategoryKey obj)
+        {
+            var hash = new HashCode();
+            hash.Add(obj.BankScope, BankScopeComparer.Instance);
+            hash.Add(obj.Category, CategoryPaths.Comparer);
+            return hash.ToHashCode();
+        }
+    }
+
+    private sealed class CategoryIdKeyComparer : IEqualityComparer<CategoryIdKey>
+    {
+        public static readonly CategoryIdKeyComparer Instance = new();
+
+        public bool Equals(CategoryIdKey x, CategoryIdKey y)
+        {
+            return CategoryPaths.Comparer.Equals(x.Category, y.Category)
+                && StringComparer.OrdinalIgnoreCase.Equals(x.IdNumber, y.IdNumber);
+        }
+
+        public int GetHashCode(CategoryIdKey obj)
+        {
+            var hash = new HashCode();
+            hash.Add(obj.Category, CategoryPaths.Comparer);
+            hash.Add(obj.IdNumber, StringComparer.OrdinalIgnoreCase);
+            return hash.ToHashCode();
+        }
+    }
+
+    private sealed class LanguageCategoryKeyComparer : IEqualityComparer<LanguageCategoryKey>
+    {
+        public static readonly LanguageCategoryKeyComparer Instance = new();
+
+        public bool Equals(LanguageCategoryKey x, LanguageCategoryKey y)
+        {
+            return x.FirstLanguage == y.FirstLanguage
+                && CategoryPaths.Comparer.Equals(x.Category, y.Category);
+        }
+
+        public int GetHashCode(LanguageCategoryKey obj)
+        {
+            var hash = new HashCode();
+            hash.Add(obj.FirstLanguage);
+            hash.Add(obj.Category, CategoryPaths.Comparer);
+            return hash.ToHashCode();
+        }
+    }
+
+    private static BankScope BankScopeFor(ApplyPlan plan)
     {
         if (plan.Snapshot.QuestionBankMode != QuestionBankMode.SharedModule)
         {
-            return "";
+            return new BankScope(
+                Kind: BankScopeKind.Course,
+                CourseId: plan.Request.CourseId,
+                ModuleId: OptionalMoodleCourseModuleId.Null,
+                PlannedName: "");
+        }
+        if (plan.QuestionBank.HasValue && !plan.QuestionBank.ValueOrThrow.WillCreate)
+        {
+            return new BankScope(
+                Kind: BankScopeKind.ExistingModule,
+                CourseId: plan.Request.CourseId,
+                ModuleId: plan.QuestionBank.ValueOrThrow.ExistingId,
+                PlannedName: "");
         }
         var bankName = plan.QuestionBank.HasValue
             ? plan.QuestionBank.ValueOrThrow.Name
             : TargetQuestionBankName(plan.Request);
-        return QuestionBankNames.Normalize(bankName)
-            .ToLowerInvariant();
+        return new BankScope(
+            Kind: BankScopeKind.PlannedModule,
+            CourseId: plan.Request.CourseId,
+            ModuleId: OptionalMoodleCourseModuleId.Null,
+            PlannedName: QuestionBankNames.Normalize(bankName));
     }
 
     private static string BankScopeSuffix(ApplyPlan plan)

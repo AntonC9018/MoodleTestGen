@@ -410,7 +410,8 @@ public sealed class MoodleApplyTests
             () => new QuizIndexPage(session).ReadFromCurrentPageAsync(MoodleSelectors.PageIds.CourseOverview));
         Assert.Equal(expected: MoodleProblem.UnrecognizedPage, actual: missingContainerError.Problem);
 
-        // 2. Shared banks parsing excludes private quiz banks and icon-only links, and strips .visually-hidden.
+        // 2. Shared banks parsing reads canonical title links, ignores description cross-links,
+        //    private quiz banks, and icon-only links, and strips .visually-hidden.
         const string banksHtml = """
             <!doctype html>
             <html>
@@ -418,27 +419,43 @@ public sealed class MoodleApplyTests
               <div id="region-main">
                 <div class="shared-banks">
                   <div class="question-banks-list">
-                    <ul>
-                      <li>
-                        <a href="http://127.0.0.1:8500/mod/qbank/view.php?id=42"><img alt="icon" /></a>
-                        <a href="http://127.0.0.1:8500/mod/qbank/view.php?id=42">Shared Exam Bank<span class="visually-hidden"> Open</span></a>
+                    <ul class="list-unstyled">
+                      <li class="d-flex mb-2 me-2">
+                        <div class="flex-shrink-0 activityiconcontainer">
+                          <a href="http://127.0.0.1:8500/mod/qbank/view.php?id=42"><img alt="icon" /></a>
+                        </div>
+                        <div class="flex-grow-1 align-self-center ms-3">
+                          <a href="http://127.0.0.1:8500/mod/qbank/view.php?id=42">Shared Exam Bank<span class="visually-hidden"> Open</span></a>
+                          <div class="manage-bank-actions d-inline-block"></div>
+                          <div class="no-overflow">
+                            <p>Related: <a href="http://127.0.0.1:8500/question/edit.php?cmid=43">Wrong Label From Description</a></p>
+                          </div>
+                        </div>
                       </li>
-                      <li>
-                        <a href="http://127.0.0.1:8500/question/edit.php?cmid=43">Direct Edit Bank<span class="badge">3</span></a>
+                      <li class="d-flex mb-2 me-2">
+                        <div class="flex-grow-1 align-self-center ms-3">
+                          <a href="http://127.0.0.1:8500/question/edit.php?cmid=43">Direct Edit Bank<span class="badge">3</span></a>
+                        </div>
                       </li>
                     </ul>
                   </div>
                 </div>
                 <div class="private-banks">
-                  <a href="http://127.0.0.1:8500/mod/quiz/view.php?id=99">Private Quiz Bank</a>
-                  <a href="http://127.0.0.1:8500/mod/qbank/view.php?id=98">Should Be Ignored</a>
+                  <div class="question-banks-list">
+                    <ul>
+                      <li>
+                        <a href="http://127.0.0.1:8500/mod/quiz/view.php?id=99">Private Quiz Bank</a>
+                        <a href="http://127.0.0.1:8500/mod/qbank/view.php?id=98">Should Be Ignored</a>
+                      </li>
+                    </ul>
+                  </div>
                 </div>
               </div>
             </body>
             </html>
             """;
         await page.SetContentAsync(banksHtml);
-        var bankPayload = await page.Locator(MoodleSelectors.QuestionBanks.BankLinks)
+        var bankPayload = await page.Locator(MoodleSelectors.QuestionBanks.BankItems)
             .EvaluateAllAsync<JsonElement>(MoodleSelectors.QuestionBanks.ReadSharedBanksScript);
         var sharedBanks = QuestionBanksPage.ParseSharedBanks(bankPayload);
         Assert.Equal(expected: 2, actual: sharedBanks.Count);
