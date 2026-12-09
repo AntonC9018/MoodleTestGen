@@ -21,9 +21,9 @@ public enum MoodleProblem
     ImportIncomplete,
     QuizFormRejected,
     QuizVisibilityUnavailable,
-    SectionChanged,
     QuestionNotOffered,
     SlotCountMismatch,
+    SectionChanged,
 }
 
 /// <summary>Moodle showed something the automation cannot continue from.</summary>

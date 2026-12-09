@@ -121,7 +121,7 @@ internal static class MoodleSelectors
 
         /// <summary>
         /// Reads every rendered course section inside <c>#region-main</c>.
-        /// In Moodle 4.1–4.5 <c>section.mustache</c>, <c>data-number</c> and <c>data-sectionid</c>
+        /// In Moodle 4.1–4.5 <c>section.mustache</c>, <c>data-number</c> (and <c>id="section-N"</c>)
         /// hold the 0-based section number while <c>data-id</c> holds <c>course_sections.id</c>.
         /// Section names prefer the rendered heading text (decoding entities like <c>&amp;</c>
         /// accurately) and fall back to HTML-decoded <c>data-sectionname</c> or course-index titles.
@@ -175,9 +175,6 @@ internal static class MoodleSelectors
                 const rows = [];
                 for (const item of items) {
                     let number = parseNonNegativeInt(item.dataset.number);
-                    if (number < 0) {
-                        number = parseNonNegativeInt(item.dataset.sectionid);
-                    }
                     if (number < 0 && item.id?.startsWith('section-')) {
                         number = parseNonNegativeInt(item.id.substring('section-'.length));
                     }

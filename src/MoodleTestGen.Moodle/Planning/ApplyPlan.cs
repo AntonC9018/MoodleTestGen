@@ -171,7 +171,7 @@ public sealed record ApplyPlan
     public required string QuizTitle { get; init; }
 
     /// <summary>The resolved course section, or <see cref="OptionalPlannedSection.Null"/> when section resolution blocked the plan.</summary>
-    public required OptionalPlannedSection Section { get; init; }
+    public OptionalPlannedSection Section { get; init; } = OptionalPlannedSection.Null;
 
     public bool IsReady => Blockers.Count == 0;
     public int ImportCount => Questions.Count(question => question.IsImported);

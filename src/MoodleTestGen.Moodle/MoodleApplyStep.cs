@@ -3,14 +3,13 @@ using MoodleTestGen.Moodle.Browser;
 
 namespace MoodleTestGen.Moodle;
 
-/// <summary>The stages of <c>moodle apply</c>, in order. Failures report the stage they happened in.</summary>
+/// <summary>The stages of <c>moodle apply</c>. Failures report the stage they happened in.</summary>
 public enum MoodleApplyStep
 {
     Connect,
     ReadCategories,
     ReadQuestions,
     ReadQuizzes,
-    ReadSections,
     ImportQuestions,
     VerifyImport,
     CreateQuiz,
@@ -18,6 +17,7 @@ public enum MoodleApplyStep
     ConfigureQuiz,
     VerifyQuiz,
     PublishQuiz,
+    ReadSections,
 }
 
 public static class MoodleApplySteps

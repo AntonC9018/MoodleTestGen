@@ -914,6 +914,24 @@ public sealed class BrowserHelpersTests
         Assert.Contains(expectedSubstring: "no longer exists", actualString: deletedError.Message);
     }
 
+    [Fact]
+    public void PreflightSnapshotPreservesFourValueDeconstructionAndEnumValues()
+    {
+        var snapshot = new Fixtures().Snapshot();
+        var (course, categories, questions, quizzes) = snapshot;
+
+        Assert.Equal(expected: Fixtures.CourseId, actual: course.Id);
+        Assert.Empty(categories);
+        Assert.Empty(questions);
+        Assert.Empty(quizzes);
+        Assert.Equal(expected: 4, actual: (int) MoodleApplyStep.ImportQuestions);
+        Assert.Equal(expected: 10, actual: (int) MoodleApplyStep.PublishQuiz);
+        Assert.Equal(expected: 11, actual: (int) MoodleApplyStep.ReadSections);
+        Assert.Equal(expected: 16, actual: (int) MoodleProblem.QuestionNotOffered);
+        Assert.Equal(expected: 17, actual: (int) MoodleProblem.SlotCountMismatch);
+        Assert.Equal(expected: 18, actual: (int) MoodleProblem.SectionChanged);
+    }
+
     private static void WriteZipTextEntry(ZipArchive archive, string entryName, string content)
     {
         var entry = archive.CreateEntry(entryName);

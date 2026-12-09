@@ -21,6 +21,18 @@ public sealed record PreflightSnapshot(
             Sections: [])
     {
     }
+
+    public void Deconstruct(
+        out MoodleCourse Course,
+        out IReadOnlyList<ExistingCategory> Categories,
+        out IReadOnlyList<ExistingQuestion> Questions,
+        out IReadOnlyList<ExistingQuiz> Quizzes)
+    {
+        Course = this.Course;
+        Categories = this.Categories;
+        Questions = this.Questions;
+        Quizzes = this.Quizzes;
+    }
 }
 
 public sealed record MoodleCourse(MoodleCourseId Id, MoodleContextId Context);

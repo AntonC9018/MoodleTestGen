@@ -115,17 +115,14 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         var request = plan.Request;
         Debug.Assert(plan.Section.HasValue, "A ready ApplyPlan must have a resolved course section.");
         var plannedSection = plan.Section.ValueOrThrow;
-        var resolved = await ImportAndResolveAsync(plan, cancellationToken);
         if (plannedSection.Id.HasValue)
         {
-            await RunStepAsync(
-                MoodleApplyStep.ReadSections,
-                async () =>
-                {
-                    var currentSections = await new CoursePage(_session).ReadSectionsAsync(request.CourseId, cancellationToken);
-                    VerifyPlannedSection(planned: plannedSection, currentSections: currentSections);
-                },
-                cancellationToken);
+            await VerifyPlannedSectionLiveAsync(request.CourseId, plannedSection, cancellationToken);
+        }
+        var resolved = await ImportAndResolveAsync(plan, cancellationToken);
+        if (plannedSection.Id.HasValue && plan.ImportCount > 0)
+        {
+            await VerifyPlannedSectionLiveAsync(request.CourseId, plannedSection, cancellationToken);
         }
         var createdQuiz = await RunStepAsync(
             MoodleApplyStep.CreateQuiz,
@@ -183,6 +180,21 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             throw new InvalidOperationException(
                 "This ApplyPlan has already been applied. Create a new plan with PlanAsync before applying again.");
         }
+    }
+
+    private Task VerifyPlannedSectionLiveAsync(
+        MoodleCourseId courseId,
+        PlannedSection plannedSection,
+        CancellationToken cancellationToken)
+    {
+        return RunStepAsync(
+            MoodleApplyStep.ReadSections,
+            async () =>
+            {
+                var currentSections = await new CoursePage(_session).ReadSectionsAsync(courseId, cancellationToken);
+                VerifyPlannedSection(planned: plannedSection, currentSections: currentSections);
+            },
+            cancellationToken);
     }
 
     internal static void VerifyPlannedSection(
