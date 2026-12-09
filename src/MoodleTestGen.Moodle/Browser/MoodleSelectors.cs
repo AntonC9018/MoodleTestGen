@@ -123,7 +123,8 @@ internal static class MoodleSelectors
         /// Reads every rendered course section inside <c>#region-main</c>.
         /// In Moodle 4.1–4.5 <c>section.mustache</c>, <c>data-number</c> and <c>data-sectionid</c>
         /// hold the 0-based section number while <c>data-id</c> holds <c>course_sections.id</c>.
-        /// Moodle 4.5 also sets <c>data-sectionname</c>; 4.1–4.4 fall back to the section's heading.
+        /// Section names prefer the rendered heading text (decoding entities like <c>&amp;</c>
+        /// accurately) and fall back to HTML-decoded <c>data-sectionname</c> or course-index titles.
         /// </summary>
         public const string ReadSectionsScript = """
             (items) => {
@@ -157,6 +158,14 @@ internal static class MoodleSelectors
                         '.quickediticon, .accesshide, .sr-only, .sectionbadges, [data-region="sectionbadges"], .section_action_menu, .section-collapsemenu'
                     ).forEach(node => node.remove());
                     return clone.textContent ?? '';
+                };
+                const decodeHtmlAttribute = (value) => {
+                    if (!value) {
+                        return '';
+                    }
+                    const template = document.createElement('template');
+                    template.innerHTML = value;
+                    return template.content.textContent ?? '';
                 };
                 const findOwnHeader = (item) => {
                     return item.querySelector(':scope > .section-item > .course-section-header')
@@ -196,16 +205,16 @@ internal static class MoodleSelectors
                         }
                     }
 
-                    let name = item.dataset.sectionname ?? '';
-                    if (!name.trim()) {
-                        const heading = (id > 0 ? item.querySelector(`#sectionid-${id}-title`) : null)
-                            ?? ownHeader.querySelector('.sectionname')
-                            ?? ownHeader.querySelector('h1, h2, h3, h4, [data-for="section_title"]');
-                        name = cleanText(heading);
+                    const heading = (id > 0 ? item.querySelector(`#sectionid-${id}-title`) : null)
+                        ?? ownHeader.querySelector('.sectionname')
+                        ?? ownHeader.querySelector('h1, h2, h3, h4, [data-for="section_title"]');
+                    let name = cleanText(heading);
+                    if (!name.trim() && item.dataset.sectionname) {
+                        name = decodeHtmlAttribute(item.dataset.sectionname);
                     }
                     if (!name.trim()) {
                         const toggler = ownHeader.querySelector('a[aria-label]');
-                        name = toggler?.getAttribute('aria-label') ?? '';
+                        name = decodeHtmlAttribute(toggler?.getAttribute('aria-label') ?? '');
                     }
                     if (!name.trim() && id > 0) {
                         const courseIndexTitle = document.querySelector(

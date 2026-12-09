@@ -114,13 +114,24 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         ValidateAndClaimPlanForApply(plan, cancellationToken);
         var request = plan.Request;
         Debug.Assert(plan.Section.HasValue, "A ready ApplyPlan must have a resolved course section.");
-        var resolvedSection = plan.Section.ValueOrThrow.Number;
+        var plannedSection = plan.Section.ValueOrThrow;
         var resolved = await ImportAndResolveAsync(plan, cancellationToken);
+        if (plannedSection.Id.HasValue)
+        {
+            await RunStepAsync(
+                MoodleApplyStep.ReadSections,
+                async () =>
+                {
+                    var currentSections = await new CoursePage(_session).ReadSectionsAsync(request.CourseId, cancellationToken);
+                    VerifyPlannedSection(planned: plannedSection, currentSections: currentSections);
+                },
+                cancellationToken);
+        }
         var createdQuiz = await RunStepAsync(
             MoodleApplyStep.CreateQuiz,
             () => new QuizSettingsPage(_session).CreateAsync(
                 course: request.CourseId,
-                section: resolvedSection,
+                section: plannedSection.Number,
                 title: plan.QuizTitle,
                 settings: request.Settings),
             cancellationToken);
@@ -171,6 +182,32 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         {
             throw new InvalidOperationException(
                 "This ApplyPlan has already been applied. Create a new plan with PlanAsync before applying again.");
+        }
+    }
+
+    internal static void VerifyPlannedSection(
+        PlannedSection planned,
+        IReadOnlyList<ExistingSection> currentSections)
+    {
+        if (!planned.Id.HasValue)
+        {
+            return;
+        }
+        var targetId = planned.Id.ValueOrThrow;
+        var current = currentSections.FirstOrDefault(section => section.Id == targetId);
+        if (current is null)
+        {
+            var detail = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Planned section id {targetId.Value} (was section {planned.Number.Value}) no longer exists in the course.");
+            throw new MoodleAutomationException(MoodleProblem.SectionChanged, detail: detail);
+        }
+        if (current.Number != planned.Number)
+        {
+            var detail = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Planned section id {targetId.Value} moved from section {planned.Number.Value} to section {current.Number.Value}.");
+            throw new MoodleAutomationException(MoodleProblem.SectionChanged, detail: detail);
         }
     }
 

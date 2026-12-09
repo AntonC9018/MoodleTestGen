@@ -879,6 +879,41 @@ public sealed class BrowserHelpersTests
         Assert.Equal(expected: expectedRequired, actual: actual);
     }
 
+    [Fact]
+    public void VerifyPlannedSectionAcceptsUnchangedAndLegacyFallbackAndRejectsMovedOrDeletedSection()
+    {
+        var sectionNumber0 = new MoodleCourseSection(0);
+        var sectionNumber2 = new MoodleCourseSection(2);
+        var sectionNumber3 = new MoodleCourseSection(3);
+        var sectionId12 = new MoodleSectionId(12);
+        var sectionId45 = new MoodleSectionId(45);
+        var section0 = new ExistingSection(Number: sectionNumber0, Id: sectionId12, Name: "General");
+        var section2 = new ExistingSection(Number: sectionNumber2, Id: sectionId45, Name: "Midterm");
+        var section3Moved = new ExistingSection(Number: sectionNumber3, Id: sectionId45, Name: "Midterm");
+
+        var legacyPlanned = new PlannedSection(
+            Number: sectionNumber2,
+            Id: OptionalMoodleSectionId.Null,
+            Name: "");
+        MoodleQuizApplier.VerifyPlannedSection(planned: legacyPlanned, currentSections: []);
+
+        var planned = new PlannedSection(
+            Number: sectionNumber2,
+            Id: sectionId45,
+            Name: "Midterm");
+        MoodleQuizApplier.VerifyPlannedSection(planned: planned, currentSections: [section0, section2]);
+
+        var movedError = Assert.Throws<MoodleAutomationException>(() =>
+            MoodleQuizApplier.VerifyPlannedSection(planned: planned, currentSections: [section0, section3Moved]));
+        Assert.Equal(expected: MoodleProblem.SectionChanged, actual: movedError.Problem);
+        Assert.Contains(expectedSubstring: "moved from section 2 to section 3", actualString: movedError.Message);
+
+        var deletedError = Assert.Throws<MoodleAutomationException>(() =>
+            MoodleQuizApplier.VerifyPlannedSection(planned: planned, currentSections: [section0]));
+        Assert.Equal(expected: MoodleProblem.SectionChanged, actual: deletedError.Problem);
+        Assert.Contains(expectedSubstring: "no longer exists", actualString: deletedError.Message);
+    }
+
     private static void WriteZipTextEntry(ZipArchive archive, string entryName, string content)
     {
         var entry = archive.CreateEntry(entryName);

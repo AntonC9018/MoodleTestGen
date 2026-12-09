@@ -177,6 +177,16 @@ public sealed class MoodleApplyTests
 
         var result = await applier.ApplyAsync(byNamePlan);
         Assert.Equal(expected: 1, actual: result.QuizSlots);
+
+        await applier.Session.GotoPagePrefixAsync(
+            relativeUrl: MoodleUrls.CourseView(baseRequest.CourseId),
+            expectedPageIdPrefix: MoodleSelectors.PageIds.CourseViewPrefix);
+        var placedActivitySelector = string.Create(
+            CultureInfo.InvariantCulture,
+            $"#region-main li[data-for=\"section\"][data-id=\"{section1.Id.Value}\"] li#module-{result.QuizId.Value}");
+        var placedActivity = applier.Session.Page.Locator(placedActivitySelector);
+        var placedActivityCount = await placedActivity.CountAsync();
+        Assert.Equal(expected: 1, actual: placedActivityCount);
     }
 
     [MoodleDockerFact]
