@@ -505,6 +505,19 @@ public sealed class MoodleApplyTests
             <!doctype html>
             <html>
             <body>
+              <div class="logininfo">You are logged in as Admin User (<a href="http://127.0.0.1:8401/login/logout.php?sesskey=abc">Log out</a>)</div>
+              <script>window.M = { cfg: { sesskey: 'abc', courseId: 2, courseContextId: 11, contextid: 77, language: 'en' } };</script>
+            </body>
+            </html>
+            """);
+        var signedIn41Config = await session.ReadConfigAsync();
+        Assert.True(signedIn41Config.IsSignedIn);
+        Assert.False(signedIn41Config.HasLoginPrompt);
+
+        await page.SetContentAsync("""
+            <!doctype html>
+            <html>
+            <body>
               <div class="usermenu"><span class="login"><a href="https://sso.example.edu/auth">Log in</a></span></div>
               <script>window.M = { cfg: { userId: 2, sesskey: 'abc', courseId: 2, courseContextId: 11, contextid: 77, language: 'en' } };</script>
             </body>

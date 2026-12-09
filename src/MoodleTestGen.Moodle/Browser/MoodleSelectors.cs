@@ -45,7 +45,9 @@ internal static class MoodleSelectors
                 const hasBody = Boolean(document.body);
                 const hasNotLoggedInClass = hasBody && document.body.classList.contains('notloggedin');
                 const hasLoginPrompt = Boolean(
-                    document.querySelector('.usermenu .login a, [data-region="usermenu"] .login a, .logininfo a[href*="/login/"]')
+                    document.querySelector(
+                        '.usermenu .login a, [data-region="usermenu"] .login a, .logininfo a[href*="/login/"]:not([href*="/login/logout.php"])'
+                    )
                 );
                 const isLoggedInBody = hasBody && !hasNotLoggedInClass;
                 const domUserId = isLoggedInBody
