@@ -95,6 +95,205 @@ public sealed class MoodleCliTests
     }
 
     [Fact]
+    public void ApplyRejectsInvalidSectionValues()
+    {
+        var negativeSection = Run("moodle", "apply", "exam", "--course", "5", "--section", "-1");
+        Assert.Equal(expected: MoodleCommands.UsageExitCode, actual: negativeSection.ExitCode);
+        Assert.Contains(expectedSubstring: "--section must not be negative", actualString: negativeSection.Console.Error.ToString());
+
+        var zeroSectionId = Run("moodle", "apply", "exam", "--course", "5", "--section-id", "0");
+        Assert.Equal(expected: MoodleCommands.UsageExitCode, actual: zeroSectionId.ExitCode);
+        Assert.Contains(expectedSubstring: "--section-id must be a positive integer", actualString: zeroSectionId.Console.Error.ToString());
+
+        var negativeSectionId = Run("moodle", "apply", "exam", "--course", "5", "--section-id", "-3");
+        Assert.Equal(expected: MoodleCommands.UsageExitCode, actual: negativeSectionId.ExitCode);
+        Assert.Contains(expectedSubstring: "--section-id must be a positive integer", actualString: negativeSectionId.Console.Error.ToString());
+
+        var blankSectionName = Run("moodle", "apply", "exam", "--course", "5", "--section-name", "   ");
+        Assert.Equal(expected: MoodleCommands.UsageExitCode, actual: blankSectionName.ExitCode);
+        Assert.Contains(expectedSubstring: "--section-name must not be empty or whitespace", actualString: blankSectionName.Console.Error.ToString());
+    }
+
+    [Theory]
+    [InlineData("--section", "1", "--section-id", "14")]
+    [InlineData("--section", "1", "--section-name", "Topic 1")]
+    [InlineData("--section-id", "14", "--section-name", "Topic 1")]
+    public void ApplyRejectsMultipleSectionSelectorsOnCli(
+        string firstFlag,
+        string firstValue,
+        string secondFlag,
+        string secondValue)
+    {
+        var result = Run("moodle", "apply", "exam", "--course", "5", firstFlag, firstValue, secondFlag, secondValue);
+
+        Assert.Equal(expected: MoodleCommands.UsageExitCode, actual: result.ExitCode);
+        Assert.Contains(
+            expectedSubstring: "Specify at most one of --section, --section-id, or --section-name.",
+            actualString: result.Console.Error.ToString());
+    }
+
+    [Fact]
+    public void ApplyRejectsMultipleOrInvalidConfiguredSections()
+    {
+        var multipleConfigured = Run(
+            new Dictionary<string, string?>
+            {
+                ["Moodle:BaseUrl"] = "https://moodle.example.edu",
+                ["Moodle:Section"] = "1",
+                ["Moodle:SectionName"] = "Topic 1",
+            },
+            "moodle",
+            "apply",
+            "exam",
+            "--course",
+            "5");
+        Assert.Equal(expected: MoodleCommands.UsageExitCode, actual: multipleConfigured.ExitCode);
+        Assert.Contains(
+            expectedSubstring: "Configure at most one of Moodle:Section, Moodle:SectionId, or Moodle:SectionName.",
+            actualString: multipleConfigured.Console.Error.ToString());
+
+        var badNumber = Run(
+            new Dictionary<string, string?>
+            {
+                ["Moodle:BaseUrl"] = "https://moodle.example.edu",
+                ["Moodle:Section"] = "-2",
+            },
+            "moodle",
+            "apply",
+            "exam",
+            "--course",
+            "5");
+        Assert.Equal(expected: MoodleCommands.UsageExitCode, actual: badNumber.ExitCode);
+        Assert.Contains(expectedSubstring: "Moodle:Section must be a non-negative integer", actualString: badNumber.Console.Error.ToString());
+
+        var badId = Run(
+            new Dictionary<string, string?>
+            {
+                ["Moodle:BaseUrl"] = "https://moodle.example.edu",
+                ["Moodle:SectionId"] = "0",
+            },
+            "moodle",
+            "apply",
+            "exam",
+            "--course",
+            "5");
+        Assert.Equal(expected: MoodleCommands.UsageExitCode, actual: badId.ExitCode);
+        Assert.Contains(expectedSubstring: "Moodle:SectionId must be a positive integer", actualString: badId.Console.Error.ToString());
+    }
+
+    [Fact]
+    public void CreateRequestsResolvesSectionSelectorsFromCliConfigAndDefault()
+    {
+        var defaultRequests = CreateRequests(configuration: [], new MoodleApplyArguments
+        {
+            Quiz = "exam",
+            Course = 5,
+        });
+        var defaultRequest = Assert.Single(defaultRequests);
+        Assert.Equal(expected: MoodleSectionSelector.Default, actual: defaultRequest.Section);
+
+        var byNumberRequests = CreateRequests(configuration: [], new MoodleApplyArguments
+        {
+            Quiz = "exam",
+            Course = 5,
+            Section = 2,
+        });
+        var byNumberRequest = Assert.Single(byNumberRequests);
+        var expectedNumber = MoodleSectionSelector.ByNumber(new MoodleCourseSection(2));
+        Assert.Equal(expected: expectedNumber, actual: byNumberRequest.Section);
+
+        var byIdRequests = CreateRequests(configuration: [], new MoodleApplyArguments
+        {
+            Quiz = "exam",
+            Course = 5,
+            SectionId = 45,
+        });
+        var byIdRequest = Assert.Single(byIdRequests);
+        var expectedId = MoodleSectionSelector.ById(new MoodleSectionId(45));
+        Assert.Equal(expected: expectedId, actual: byIdRequest.Section);
+
+        var byNameRequests = CreateRequests(configuration: [], new MoodleApplyArguments
+        {
+            Quiz = "exam",
+            Course = 5,
+            SectionName = "  Week  2 ",
+        });
+        var byNameRequest = Assert.Single(byNameRequests);
+        Assert.Equal(expected: MoodleSectionSelector.ByName("Week 2"), actual: byNameRequest.Section);
+
+        var configIdRequests = CreateRequests(
+            configuration: new Dictionary<string, string?>
+            {
+                ["Moodle:SectionId"] = "77",
+            },
+            new MoodleApplyArguments
+            {
+                Quiz = "exam",
+                Course = 5,
+            });
+        var fromConfigId = Assert.Single(configIdRequests);
+        var expectedConfigId = MoodleSectionSelector.ById(new MoodleSectionId(77));
+        Assert.Equal(expected: expectedConfigId, actual: fromConfigId.Section);
+
+        var configNameRequests = CreateRequests(
+            configuration: new Dictionary<string, string?>
+            {
+                ["Moodle:SectionName"] = "Midterm",
+            },
+            new MoodleApplyArguments
+            {
+                Quiz = "exam",
+                Course = 5,
+            });
+        var fromConfigName = Assert.Single(configNameRequests);
+        Assert.Equal(expected: MoodleSectionSelector.ByName("Midterm"), actual: fromConfigName.Section);
+
+        var cliOverrideRequests = CreateRequests(
+            configuration: new Dictionary<string, string?>
+            {
+                ["Moodle:SectionName"] = "Midterm",
+            },
+            new MoodleApplyArguments
+            {
+                Quiz = "exam",
+                Course = 5,
+                Section = 1,
+            });
+        var cliOverridesConfig = Assert.Single(cliOverrideRequests);
+        var expectedOverride = MoodleSectionSelector.ByNumber(new MoodleCourseSection(1));
+        Assert.Equal(expected: expectedOverride, actual: cliOverridesConfig.Section);
+    }
+
+    [Fact]
+    public void BindRuntimeSettingsBindsMoodleSectionConfiguration()
+    {
+        var root = Directory.CreateTempSubdirectory("moodletestgen-cli-config-").FullName;
+        try
+        {
+            var app = MoodleTestGenApp.CreateBuilder(
+                args: [],
+                driverAssembly: typeof(MoodleCliTests).Assembly,
+                contentRoot: root,
+                environment: new Dictionary<string, string?>
+                {
+                    ["Moodle:Section"] = "2",
+                    ["Moodle:SectionId"] = "45",
+                    ["Moodle:SectionName"] = "Midterm",
+                });
+
+            var settings = app.Configuration.BindRuntimeSettings();
+
+            Assert.Equal(expected: 2, actual: settings.Moodle.Section);
+            Assert.Equal(expected: 45, actual: settings.Moodle.SectionId);
+            Assert.Equal(expected: "Midterm", actual: settings.Moodle.SectionName);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void DefaultStorageStateIsPerSchemeAndHost()
     {
         var path = MoodleCommands.DefaultStorageStatePath(new Uri("https://moodle.example.edu/sub/"));
@@ -239,6 +438,9 @@ public sealed class MoodleCliTests
         {
             ["Moodle:BaseUrl"] = null,
             ["Moodle:CourseId"] = null,
+            ["Moodle:Section"] = null,
+            ["Moodle:SectionId"] = null,
+            ["Moodle:SectionName"] = null,
             ["Moodle:Username"] = null,
             ["Moodle:Password"] = null,
             ["Moodle:StorageStatePath"] = null,
@@ -269,6 +471,62 @@ public sealed class MoodleCliTests
             });
             return app.CreateRunner()
                 .RunInMem(arguments);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static List<MoodleApplyRequest> CreateRequests(
+        Dictionary<string, string?> configuration,
+        MoodleApplyArguments arguments)
+    {
+        var isolatedConfiguration = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Moodle:BaseUrl"] = "https://moodle.example.edu",
+            ["Moodle:CourseId"] = null,
+            ["Moodle:Section"] = null,
+            ["Moodle:SectionId"] = null,
+            ["Moodle:SectionName"] = null,
+        };
+        foreach (var (key, value) in configuration)
+        {
+            isolatedConfiguration[key] = value;
+        }
+        var root = Directory.CreateTempSubdirectory("moodletestgen-cli-").FullName;
+        try
+        {
+            var app = MoodleTestGenApp.CreateBuilder(
+                args: [],
+                driverAssembly: typeof(MoodleCliTests).Assembly,
+                contentRoot: root,
+                environment: isolatedConfiguration);
+            var builder = new QuizBuilder();
+            builder.Languages(Language.En);
+            builder.Essay(question =>
+            {
+                question.Name("explain");
+                question.Question(text => text.Text("Explain."));
+            });
+            var quiz = builder.Build("exam");
+            var quizzes = new Dictionary<string, Quiz>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["exam"] = quiz,
+            };
+            var moodleSettings = new Dictionary<string, MoodleQuizSettings>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["exam"] = new MoodleQuizSettings(),
+            };
+            var state = new MoodleTestGenApp.AppState(
+                Quizzes: quizzes,
+                MoodleQuizSettings: moodleSettings,
+                Configuration: app.Configuration);
+            var commands = new MoodleCommands(state);
+            var errors = new List<string>();
+            var requests = commands.CreateRequests(arguments, errors);
+            Assert.Empty(errors);
+            return requests;
         }
         finally
         {

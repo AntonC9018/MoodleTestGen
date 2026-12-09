@@ -10,6 +10,10 @@ neutral sample template by default; customize printing app-wide with `ConfigureP
 and `--duration` (such as `01:30:00`).
 
 `moodle apply <quiz>` imports a quiz into a Moodle course and creates a new Moodle Quiz. It reads
-`Moodle:BaseUrl`, `Moodle:Username`, `Moodle:CourseId` and `Moodle:StorageStatePath` from
+`Moodle:BaseUrl`, `Moodle:Username`, `Moodle:CourseId`, `Moodle:StorageStatePath`, and optional
+section defaults (`Moodle:Section`, `Moodle:SectionId`, or `Moodle:SectionName`) from
 configuration; the password comes only from configuration, user secrets or environment variables.
-Use `--dry-run` to preview and the `--on-*` options to resolve conflicts.
+Select the target course section with `--section <number>` (0-based, default `0`),
+`--section-id <id>` (Moodle `course_sections.id`), or `--section-name <text>` (matched
+case-insensitively with normalized whitespace). Use `--dry-run` to preview and the `--on-*` options
+to resolve conflicts.

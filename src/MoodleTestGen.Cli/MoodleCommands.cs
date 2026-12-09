@@ -20,8 +20,14 @@ public sealed class MoodleApplyArguments : IArgumentModel
     [Option("title", Description = "Moodle Quiz title; defaults to the quiz name (plus the language when multilingual).")]
     public string? Title { get; set; }
 
-    [Option("section", Description = "Course section that receives the Moodle Quiz; defaults to 0, the top section.")]
+    [Option("section", Description = "0-based course section number that receives the Moodle Quiz; defaults to 0, the top section.")]
     public int? Section { get; set; }
+
+    [Option("section-id", Description = "Moodle database id of the course section (course_sections.id).")]
+    public int? SectionId { get; set; }
+
+    [Option("section-name", Description = "Name of the course section as shown on the course page (case-insensitive).")]
+    public string? SectionName { get; set; }
 
     [Option("duration", Description = "Quiz time limit, e.g. 01:30:00; overrides the registered Moodle settings.")]
     public string? Duration { get; set; }
@@ -154,7 +160,12 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         }
         if (plans.Any(plan => !plan.IsReady))
         {
-            console.Error.WriteLine("Nothing was changed: resolve the blockers above, e.g. with the --on-* options.");
+            var hasConflictBlocker = plans.Any(plan =>
+                plan.Blockers.Any(blocker => blocker.Kind == ApplyBlockerKind.ConflictAborted));
+            var hint = hasConflictBlocker
+                ? "Nothing was changed: resolve the blockers above, e.g. with the --on-* options."
+                : "Nothing was changed: resolve the blockers above.";
+            console.Error.WriteLine(hint);
             return false;
         }
         if (collisions.Count > 0)
@@ -165,7 +176,7 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         return true;
     }
 
-    private List<MoodleApplyRequest> CreateRequests(MoodleApplyArguments arguments, List<string> errors)
+    internal List<MoodleApplyRequest> CreateRequests(MoodleApplyArguments arguments, List<string> errors)
     {
         var requests = new List<MoodleApplyRequest>();
         if (!state.Quizzes.TryGetValue(arguments.Quiz, out var quiz))
@@ -174,11 +185,7 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
             return requests;
         }
         var courseId = ResolveCourseId(arguments, errors);
-        var section = arguments.Section ?? 0;
-        if (section < 0)
-        {
-            errors.Add("--section must not be negative.");
-        }
+        var section = ResolveSectionSelector(arguments, errors);
         var policy = ConflictPolicy.AbortOnAnyConflict;
         policy = WithResolution(policy, ConflictKind.ExistingCategory, arguments.OnExistingCategory, errors);
         policy = WithResolution(policy, ConflictKind.DuplicateQuestions, arguments.OnDuplicateQuestions, errors);
@@ -209,12 +216,121 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
                 Language = language,
                 CourseId = new MoodleCourseId(courseId!.Value),
                 QuizTitle = title,
-                Section = new MoodleCourseSection(section),
+                Section = section,
                 Settings = settings,
                 ConflictPolicy = policy,
             });
         }
         return requests;
+    }
+
+    internal MoodleSectionSelector ResolveSectionSelector(MoodleApplyArguments arguments, List<string> errors)
+    {
+        var cliOptionCount = 0;
+        if (arguments.Section is not null)
+        {
+            cliOptionCount++;
+        }
+        if (arguments.SectionId is not null)
+        {
+            cliOptionCount++;
+        }
+        if (arguments.SectionName is not null)
+        {
+            cliOptionCount++;
+        }
+        if (arguments.Section is < 0)
+        {
+            errors.Add("--section must not be negative.");
+        }
+        if (arguments.SectionId is <= 0)
+        {
+            errors.Add("--section-id must be a positive integer.");
+        }
+        if (arguments.SectionName is not null && string.IsNullOrWhiteSpace(arguments.SectionName))
+        {
+            errors.Add("--section-name must not be empty or whitespace.");
+        }
+        if (cliOptionCount > 1)
+        {
+            errors.Add("Specify at most one of --section, --section-id, or --section-name.");
+            return MoodleSectionSelector.Default;
+        }
+        if (cliOptionCount == 1)
+        {
+            if (arguments.Section is >= 0)
+            {
+                return MoodleSectionSelector.ByNumber(new MoodleCourseSection(arguments.Section.Value));
+            }
+            if (arguments.SectionId is > 0)
+            {
+                return MoodleSectionSelector.ById(new MoodleSectionId(arguments.SectionId.Value));
+            }
+            if (!string.IsNullOrWhiteSpace(arguments.SectionName))
+            {
+                return MoodleSectionSelector.ByName(arguments.SectionName);
+            }
+            return MoodleSectionSelector.Default;
+        }
+        return ResolveConfiguredSectionSelector(errors);
+    }
+
+    private MoodleSectionSelector ResolveConfiguredSectionSelector(List<string> errors)
+    {
+        var configuredNumber = NonEmpty(state.Configuration["Moodle:Section"]);
+        var configuredId = NonEmpty(state.Configuration["Moodle:SectionId"]);
+        var configuredName = NonEmpty(state.Configuration["Moodle:SectionName"]);
+        var configuredCount = 0;
+        if (configuredNumber is not null)
+        {
+            configuredCount++;
+        }
+        if (configuredId is not null)
+        {
+            configuredCount++;
+        }
+        if (configuredName is not null)
+        {
+            configuredCount++;
+        }
+        if (configuredCount == 0)
+        {
+            return MoodleSectionSelector.Default;
+        }
+        if (configuredCount > 1)
+        {
+            errors.Add("Configure at most one of Moodle:Section, Moodle:SectionId, or Moodle:SectionName.");
+            return MoodleSectionSelector.Default;
+        }
+        if (configuredNumber is not null)
+        {
+            var parsed = int.TryParse(
+                s: configuredNumber,
+                style: NumberStyles.Integer,
+                provider: CultureInfo.InvariantCulture,
+                result: out var sectionNumber);
+            if (!parsed || sectionNumber < 0)
+            {
+                errors.Add("Moodle:Section must be a non-negative integer.");
+                return MoodleSectionSelector.Default;
+            }
+            return MoodleSectionSelector.ByNumber(new MoodleCourseSection(sectionNumber));
+        }
+        if (configuredId is not null)
+        {
+            var parsed = int.TryParse(
+                s: configuredId,
+                style: NumberStyles.Integer,
+                provider: CultureInfo.InvariantCulture,
+                result: out var sectionId);
+            if (!parsed || sectionId <= 0)
+            {
+                errors.Add("Moodle:SectionId must be a positive integer.");
+                return MoodleSectionSelector.Default;
+            }
+            return MoodleSectionSelector.ById(new MoodleSectionId(sectionId));
+        }
+        return MoodleSectionSelector.ByName(configuredName!);
     }
 
     private static ConflictPolicy WithResolution(

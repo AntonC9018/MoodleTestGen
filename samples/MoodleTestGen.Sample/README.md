@@ -41,8 +41,9 @@ Conflicts block the apply until you choose how to handle them:
 | `--on-duplicate-questions` | `abort`, `skip`       | Reuse questions that are already there.   |
 | `--on-existing-quiz`       | `abort`, `create-new` | Create the quiz under a new title.        |
 
-Other options: `--title`, `--section` (course section, default 0) and `--duration` (time limit,
-e.g. `00:45:00`).
+Other options: `--title`, `--section` (0-based course section number, default 0), `--section-id`
+(Moodle `course_sections.id`), `--section-name` (case-insensitive section heading), and `--duration`
+(time limit, e.g. `00:45:00`). You may pass at most one section selector.
 
 Sign-in is reused between runs from a session file (default:
 `~/.local/share/MoodleTestGen/moodle-session-<host>.json`, or `Moodle:StorageStatePath`). Without a
