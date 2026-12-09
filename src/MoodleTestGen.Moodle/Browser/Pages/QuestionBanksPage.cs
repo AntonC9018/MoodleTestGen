@@ -91,6 +91,16 @@ internal sealed class QuestionBanksPage(MoodleBrowserSession session)
             cancellationToken);
         var submit = session.Page.Locator(Selectors.Submit).First;
         await session.ClickAndWaitForNavigationAsync(submit, cancellationToken);
+        if (session.IsSessionExpiredUrl(session.Page.Url))
+        {
+            throw new MoodleAutomationException(MoodleProblem.SessionExpired, detail: "");
+        }
+        var fatalError = session.Page.Locator(MoodleSelectors.Page.FatalError);
+        if (await TaskCancellation.AwaitAsync(fatalError.CountAsync(), cancellationToken) > 0)
+        {
+            var message = await TaskCancellation.AwaitAsync(fatalError.First.InnerTextAsync(), cancellationToken);
+            throw new MoodleAutomationException(MoodleProblem.MoodleError, detail: message.Trim());
+        }
         var bodyId = await TaskCancellation.AwaitAsync(
             session.Page.Locator("body").GetAttributeAsync("id"),
             cancellationToken) ?? "";
@@ -104,16 +114,6 @@ internal sealed class QuestionBanksPage(MoodleBrowserSession session)
                 .Where(error => error.Length > 0);
             var detail = string.Join(separator: " ", values: messages);
             throw new MoodleAutomationException(MoodleProblem.MoodleError, detail: detail);
-        }
-        if (session.IsSessionExpiredUrl(session.Page.Url))
-        {
-            throw new MoodleAutomationException(MoodleProblem.SessionExpired, detail: "");
-        }
-        var fatalError = session.Page.Locator(MoodleSelectors.Page.FatalError);
-        if (await TaskCancellation.AwaitAsync(fatalError.CountAsync(), cancellationToken) > 0)
-        {
-            var message = await TaskCancellation.AwaitAsync(fatalError.First.InnerTextAsync(), cancellationToken);
-            throw new MoodleAutomationException(MoodleProblem.MoodleError, detail: message.Trim());
         }
     }
 

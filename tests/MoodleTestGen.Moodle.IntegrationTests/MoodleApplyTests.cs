@@ -357,14 +357,24 @@ public sealed class MoodleApplyTests
             return;
         }
         var courseSummary = await new CoursePage(session).ReadCourseAsync(MoodleDockerEnvironment.CourseId);
-        var overviewUrl = string.Create(
+        var expandedOverviewUrl = string.Create(
             CultureInfo.InvariantCulture,
             $"course/overview.php?id={MoodleDockerEnvironment.CourseId.Value}&expand[]=quiz");
-        await session.GotoAsync(relativeUrl: overviewUrl, expectedPageId: MoodleSelectors.PageIds.CourseOverview);
-        var overviewQuizzes = await new QuizIndexPage(session).ReadFromCurrentPageAsync(
+        await session.GotoAsync(relativeUrl: expandedOverviewUrl, expectedPageId: MoodleSelectors.PageIds.CourseOverview);
+        var expandedOverviewQuizzes = await new QuizIndexPage(session).ReadFromCurrentPageAsync(
             bodyId: MoodleSelectors.PageIds.CourseOverview,
             expectQuizzes: courseSummary.HasQuizActivities);
-        Assert.Equal(expected: courseSummary.HasQuizActivities, actual: overviewQuizzes.Count > 0);
+        Assert.Equal(expected: courseSummary.HasQuizActivities, actual: expandedOverviewQuizzes.Count > 0);
+
+        // Also exercise Moodle 5.0's collapsed overview expand + in-place AJAX load (without expand[]=quiz).
+        var collapsedOverviewUrl = string.Create(
+            CultureInfo.InvariantCulture,
+            $"course/overview.php?id={MoodleDockerEnvironment.CourseId.Value}");
+        await session.GotoAsync(relativeUrl: collapsedOverviewUrl, expectedPageId: MoodleSelectors.PageIds.CourseOverview);
+        var collapsedOverviewQuizzes = await new QuizIndexPage(session).ReadFromCurrentPageAsync(
+            bodyId: MoodleSelectors.PageIds.CourseOverview,
+            expectQuizzes: courseSummary.HasQuizActivities);
+        Assert.Equal(expected: expandedOverviewQuizzes.Count, actual: collapsedOverviewQuizzes.Count);
     }
 
     private static string UniqueName(string prefix) => $"IT {prefix} {Guid.NewGuid():N}"[..20];

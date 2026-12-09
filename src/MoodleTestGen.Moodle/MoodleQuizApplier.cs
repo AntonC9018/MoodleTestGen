@@ -21,7 +21,7 @@ public sealed record MoodleApplyResult(
 /// </summary>
 public sealed class MoodleQuizApplier : IAsyncDisposable
 {
-    private readonly record struct CreatedBankKey(MoodleCourseId CourseId, QuestionBankNameKey Name);
+    internal readonly record struct CreatedBankKey(MoodleCourseId CourseId, QuestionBankNameKey Name);
 
     internal readonly record struct SiteBankKey(
         string Authority,
@@ -511,6 +511,32 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         }
     }
 
+    internal static void PruneCreatedBanks(
+        Dictionary<CreatedBankKey, QuestionBankLocation> createdBanks,
+        MoodleCourseId courseId,
+        IReadOnlyList<ExistingQuestionBank> currentBanks)
+    {
+        var staleKeys = new List<CreatedBankKey>();
+        foreach (var (key, location) in createdBanks)
+        {
+            if (key.CourseId != courseId)
+            {
+                continue;
+            }
+            var stillPresent = currentBanks.Any(bank =>
+                bank.Id == location.ModuleId
+                && QuestionBankNames.Equal(first: bank.Name, second: key.Name.Normalized));
+            if (!stillPresent)
+            {
+                staleKeys.Add(key);
+            }
+        }
+        foreach (var staleKey in staleKeys)
+        {
+            createdBanks.Remove(staleKey);
+        }
+    }
+
     private static CreatedBankKey CreateBankKey(MoodleCourseId courseId, string name) =>
         new(CourseId: courseId, Name: QuestionBankNameKey.From(name));
 
@@ -571,6 +597,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             var probeSharedBanks = probe.SharedBanks;
             course = probeSharedBanks.Course;
             sharedBanks = probeSharedBanks.Banks;
+            PruneCreatedBanks(createdBanks: _createdBanks, courseId: request.CourseId, currentBanks: sharedBanks);
             var targetBankName = ApplyPlanner.TargetQuestionBankName(request);
             var matches = sharedBanks
                 .Where(bank => QuestionBankNames.Equal(first: bank.Name, second: targetBankName))

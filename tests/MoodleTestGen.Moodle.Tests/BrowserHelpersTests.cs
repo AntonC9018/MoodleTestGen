@@ -1159,6 +1159,53 @@ public sealed class BrowserHelpersTests
         Assert.Contains(expectedSubstring: "was renamed", actualString: renamedError.Detail);
     }
 
+    [Fact]
+    public void PruneCreatedBanksRemovesDeletedAndRenamedEntriesForCourseOnly()
+    {
+        var course5 = new MoodleCourseId(5);
+        var course9 = new MoodleCourseId(9);
+        var keptKey = new MoodleQuizApplier.CreatedBankKey(CourseId: course5, Name: QuestionBankNameKey.From("Kept Bank"));
+        var deletedKey = new MoodleQuizApplier.CreatedBankKey(CourseId: course5, Name: QuestionBankNameKey.From("Deleted Bank"));
+        var renamedKey = new MoodleQuizApplier.CreatedBankKey(CourseId: course5, Name: QuestionBankNameKey.From("Renamed Bank"));
+        var otherCourseKey = new MoodleQuizApplier.CreatedBankKey(CourseId: course9, Name: QuestionBankNameKey.From("Other Course Bank"));
+
+        static QuestionBankLocation ModuleLocation(int moduleId, int contextId)
+        {
+            var module = new MoodleCourseModuleId(moduleId);
+            var context = new MoodleContextId(contextId);
+            return QuestionBankLocation.ForModule(moduleId: module, contextId: context);
+        }
+
+        var keptLocation = ModuleLocation(moduleId: 10, contextId: 100);
+        var deletedLocation = ModuleLocation(moduleId: 11, contextId: 101);
+        var renamedLocation = ModuleLocation(moduleId: 12, contextId: 102);
+        var otherCourseLocation = ModuleLocation(moduleId: 13, contextId: 103);
+
+        var createdBanks = new Dictionary<MoodleQuizApplier.CreatedBankKey, QuestionBankLocation>
+        {
+            [keptKey] = keptLocation,
+            [deletedKey] = deletedLocation,
+            [renamedKey] = renamedLocation,
+            [otherCourseKey] = otherCourseLocation,
+        };
+
+        ExistingQuestionBank[] currentCourse5Banks =
+        [
+            new ExistingQuestionBank(Id: new MoodleCourseModuleId(10), Name: "kept   bank"),
+            new ExistingQuestionBank(Id: new MoodleCourseModuleId(12), Name: "Different Name"),
+        ];
+
+        MoodleQuizApplier.PruneCreatedBanks(
+            createdBanks: createdBanks,
+            courseId: course5,
+            currentBanks: currentCourse5Banks);
+
+        Assert.True(createdBanks.ContainsKey(keptKey));
+        Assert.False(createdBanks.ContainsKey(deletedKey));
+        Assert.False(createdBanks.ContainsKey(renamedKey));
+        Assert.True(createdBanks.ContainsKey(otherCourseKey));
+    }
+
     private static void WriteZipTextEntry(ZipArchive archive, string entryName, string content)
     {
         var entry = archive.CreateEntry(entryName);

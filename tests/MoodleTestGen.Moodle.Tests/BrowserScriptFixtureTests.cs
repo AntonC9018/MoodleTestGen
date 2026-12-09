@@ -26,11 +26,15 @@ internal static class ChromiumTestEnvironment
         "/run/current-system/sw/bin/brave",
         "/run/current-system/sw/bin/chromium",
         "/run/current-system/sw/bin/google-chrome-stable",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        @"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
     ];
 
     public static string? ExecutablePath { get; } = FindExecutable();
 
-    public static bool IsAvailable => ExecutablePath is not null || HasPlaywrightBrowserCache();
+    public static bool IsAvailable => ExecutablePath is not null;
 
     public static MoodleConnectionOptions CreateOptions(string storageStatePath)
     {
@@ -38,7 +42,7 @@ internal static class ChromiumTestEnvironment
         {
             BaseUrl = new Uri("http://127.0.0.1:8500/"),
             StorageStatePath = storageStatePath,
-            BrowserExecutablePath = ExecutablePath ?? "",
+            BrowserExecutablePath = ExecutablePath!,
             UiTimeout = TimeSpan.FromSeconds(5),
             LongTimeout = TimeSpan.FromSeconds(5),
         };
@@ -62,28 +66,6 @@ internal static class ChromiumTestEnvironment
             }
         }
         return null;
-    }
-
-    private static bool HasPlaywrightBrowserCache()
-    {
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (string.IsNullOrEmpty(home))
-        {
-            return false;
-        }
-        var cacheDir = Path.Combine(path1: home, path2: ".cache", path3: "ms-playwright");
-        if (!Directory.Exists(cacheDir))
-        {
-            return false;
-        }
-        var hasChromium = Directory
-            .EnumerateDirectories(path: cacheDir, searchPattern: "chromium-*")
-            .Any();
-        if (hasChromium)
-        {
-            return true;
-        }
-        return false;
     }
 }
 
@@ -144,7 +126,7 @@ public sealed class BrowserScriptFixtureTests
         Assert.Equal(expected: 10, actual: parsedOverview[1].Id.Value);
         Assert.Equal(expected: "Midterm", actual: parsedOverview[1].Title);
 
-        // 2. Collapsed toggle click + loading placeholder detach loads the quiz table.
+        // 2. Collapsed toggle click + Moodle 5.0 in-place AJAX load (sets data-loaded="true" without detaching container).
         const string collapsedLoadingHtml = """
             <!doctype html>
             <html>
@@ -154,7 +136,7 @@ public sealed class BrowserScriptFixtureTests
                   <div class="collapsable-section mb-3" id="quiz_overview_collapsible">
                     <a id="toggle-quiz" class="collapseexpand" aria-controls="quiz_overview" aria-expanded="false" href="#quiz_overview">Quizzes</a>
                     <div id="quiz_overview" class="content collapse">
-                      <div data-region="loading-icon-container">Loading...</div>
+                      <div id="quiz-loading" data-region="loading-icon-container">Loading...</div>
                     </div>
                   </div>
                 </div>
@@ -164,10 +146,12 @@ public sealed class BrowserScriptFixtureTests
                   event.preventDefault();
                   event.currentTarget.setAttribute('aria-expanded', 'true');
                   setTimeout(() => {
-                    document.getElementById('quiz_overview').innerHTML =
+                    const container = document.getElementById('quiz-loading');
+                    container.innerHTML =
                       '<table class="course-overview-table"><tbody><tr><td>' +
                       '<a href="http://127.0.0.1:8500/mod/quiz/view.php?id=21">Loaded Quiz</a>' +
                       '</td></tr></tbody></table>';
+                    container.dataset.loaded = 'true';
                   }, 50);
                 });
               </script>
@@ -316,7 +300,8 @@ public sealed class BrowserScriptFixtureTests
             () => banksPage.ReadBanksFromCurrentDomAsync());
         Assert.Equal(expected: MoodleProblem.UnrecognizedPage, actual: missingBanksRegionError.Problem);
 
-        // 2. Course sections: Bootstrap 5 .visually-hidden / .visually-hidden-focusable stripping.
+        // 2. Course sections: Bootstrap 5 .visually-hidden / .visually-hidden-focusable stripping,
+        //    and Course.QuizActivities ignores /mod/quiz/view.php hyperlinks inside labels/summaries.
         const string sectionsHtml = """
             <!doctype html>
             <html>
@@ -329,6 +314,14 @@ public sealed class BrowserScriptFixtureTests
                         <span class="visually-hidden">Select section </span>Examen<span class="visually-hidden"> Collapse</span><span class="visually-hidden-focusable"> Expand</span>
                       </h3>
                     </div>
+                    <div class="summarytext">
+                      <p>See <a href="http://127.0.0.1:8500/mod/quiz/view.php?id=999">Sample Quiz in another course</a></p>
+                    </div>
+                    <ul class="section">
+                      <li class="activity modtype_label">
+                        <div class="contentwithoutlink"><a href="http://127.0.0.1:8500/mod/quiz/view.php?id=998">Label link</a></div>
+                      </li>
+                    </ul>
                   </li>
                 </ul>
               </div>
@@ -341,6 +334,23 @@ public sealed class BrowserScriptFixtureTests
         var parsedSections = CoursePage.ParseSections(sectionPayload);
         var section = Assert.Single(parsedSections);
         Assert.Equal(expected: "Examen", actual: section.Name);
+        var labelQuizCount = await page.Locator(MoodleSelectors.Course.QuizActivities)
+            .CountAsync();
+        Assert.Equal(expected: 0, actual: labelQuizCount);
+
+        await page.SetContentAsync("""
+            <!doctype html>
+            <html>
+            <body id="page-course-view-topics">
+              <div id="region-main">
+                <ul class="section"><li class="activity modtype_quiz">Quiz 1</li></ul>
+              </div>
+            </body>
+            </html>
+            """);
+        var actualQuizCount = await page.Locator(MoodleSelectors.Course.QuizActivities)
+            .CountAsync();
+        Assert.Equal(expected: 1, actual: actualQuizCount);
 
         // 3. Guest auto-login detection & M.cfg.contextid across Moodle 4.1–5.0.
         await page.SetContentAsync("""
@@ -448,5 +458,39 @@ public sealed class BrowserScriptFixtureTests
             QuizEditPage.FilterConditionMatchesCategoryScript,
             arg: new object[] { MoodleSelectors.QuizEdit.RandomFilterCondition, 10 });
         Assert.False(mismatchedFilter);
+
+        string[] truthySubcategoryJson =
+        [
+            """{"filter":{"category":{"values":[42],"filteroptions":{"includesubcategories":true}}}}""",
+            """{"filter":{"category":{"values":[42],"filteroptions":{"includesubcategories":1}}}}""",
+            """{"filter":{"category":{"values":[42],"filteroptions":{"includesubcategories":"1"}}}}""",
+        ];
+        foreach (var rawCondition in truthySubcategoryJson)
+        {
+            await page.EvaluateAsync(
+                "(raw) => { document.querySelector('[data-filtercondition]').dataset.filtercondition = raw; }",
+                arg: rawCondition);
+            var matchedWithSubcategories = await page.EvaluateAsync<bool>(
+                QuizEditPage.FilterConditionMatchesCategoryScript,
+                arg: new object[] { MoodleSelectors.QuizEdit.RandomFilterCondition, 42 });
+            Assert.False(matchedWithSubcategories);
+        }
+
+        string[] falsySubcategoryJson =
+        [
+            """{"filter":{"category":{"values":[42],"filteroptions":{"includesubcategories":false}}}}""",
+            """{"filter":{"category":{"values":[42],"filteroptions":{"includesubcategories":0}}}}""",
+            """{"filter":{"category":{"values":[42],"filteroptions":{"includesubcategories":"0"}}}}""",
+        ];
+        foreach (var rawCondition in falsySubcategoryJson)
+        {
+            await page.EvaluateAsync(
+                "(raw) => { document.querySelector('[data-filtercondition]').dataset.filtercondition = raw; }",
+                arg: rawCondition);
+            var matchedWithoutSubcategories = await page.EvaluateAsync<bool>(
+                QuizEditPage.FilterConditionMatchesCategoryScript,
+                arg: new object[] { MoodleSelectors.QuizEdit.RandomFilterCondition, 42 });
+            Assert.True(matchedWithoutSubcategories);
+        }
     }
 }

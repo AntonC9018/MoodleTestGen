@@ -75,8 +75,13 @@ internal sealed class QuizEditPage(MoodleBrowserSession session)
             }
             try {
                 const parsed = JSON.parse(raw);
-                const values = parsed?.filter?.category?.values;
+                const categoryFilter = parsed?.filter?.category;
+                const values = categoryFilter?.values;
                 if (!Array.isArray(values)) {
+                    return false;
+                }
+                const includeSub = categoryFilter?.filteroptions?.includesubcategories;
+                if (includeSub === true || includeSub === 1 || includeSub === '1') {
                     return false;
                 }
                 return values.some(value => String(value) === String(categoryId));

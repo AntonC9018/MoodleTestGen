@@ -146,7 +146,7 @@ internal static class MoodleSelectors
         public const string SectionItems = "#region-main li[data-for=\"section\"]";
         public const string FallbackSectionItems = "#region-main li.section[id^=\"section-\"]";
         public const string SectionListContainer = "#region-main [data-for=\"course_sectionlist\"]";
-        public const string QuizActivities = "#region-main .activity.modtype_quiz, #region-main a[href*=\"/mod/quiz/view.php\"]";
+        public const string QuizActivities = "#region-main .activity.modtype_quiz, #region-main .activitytitle.modtype_quiz";
 
         /// <summary>
         /// Reads every rendered course section inside <c>#region-main</c>.
@@ -263,7 +263,7 @@ internal static class MoodleSelectors
         public const string OverviewQuizCollapsedToggle =
             "#quiz_overview_collapsible a[aria-controls=\"quiz_overview\"][aria-expanded=\"false\"]";
         public const string OverviewQuizLoading =
-            "#quiz_overview [data-region=\"loading-icon-container\"]";
+            "#quiz_overview [data-region=\"loading-icon-container\"]:not([data-loaded=\"true\"])";
         public const string OverviewQuizTable = "#quiz_overview table";
         public const string OverviewQuizLinks =
             "#quiz_overview table a[href*=\"/mod/quiz/view.php?id=\"], #quiz_overview table a[href^=\"view.php?id=\"]";
