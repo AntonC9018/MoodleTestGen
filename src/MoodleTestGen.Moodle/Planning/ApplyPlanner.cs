@@ -75,6 +75,10 @@ public static class ApplyPlanner
 
         var categoriesToCreate = CategoriesToCreate(questions, existingPaths);
         var blockers = Blockers(request, snapshot, conflicts, questions);
+        var plannedQuestionBank = ResolveQuestionBank(
+            request: request,
+            snapshot: snapshot,
+            blockers: blockers);
         var resolvedSection = ResolveSection(
             selector: request.Section,
             sections: snapshot.Sections,
@@ -90,7 +94,46 @@ public static class ApplyPlanner
             Questions = questions,
             QuizTitle = quizTitle,
             Section = resolvedSection,
+            QuestionBank = plannedQuestionBank,
         };
+    }
+
+    /// <summary>Resolves the normalized Moodle 5.0+ Question Bank name strictly from the request.</summary>
+    internal static string TargetQuestionBankName(MoodleApplyRequest request)
+    {
+        var raw = request.QuestionBankName ?? request.QuizTitle;
+        return QuestionBankNames.Normalize(raw);
+    }
+
+    private static OptionalPlannedQuestionBank ResolveQuestionBank(
+        MoodleApplyRequest request,
+        PreflightSnapshot snapshot,
+        List<ApplyBlocker> blockers)
+    {
+        if (snapshot.QuestionBankMode != QuestionBankMode.SharedModule)
+        {
+            return OptionalPlannedQuestionBank.Null;
+        }
+        var targetName = TargetQuestionBankName(request);
+        var matches = snapshot.QuestionBanks
+            .Where(bank => QuestionBankNames.Equal(first: bank.Name, second: targetName))
+            .ToArray();
+        if (matches.Length == 0)
+        {
+            return new PlannedQuestionBank(Name: targetName, ExistingId: OptionalMoodleCourseModuleId.Null);
+        }
+        if (matches.Length == 1)
+        {
+            var matchedName = QuestionBankNames.Normalize(matches[0].Name);
+            return new PlannedQuestionBank(Name: matchedName, ExistingId: matches[0].Id);
+        }
+        var matchingIds = string.Join(
+            separator: ", ",
+            values: matches.Select(bank => string.Create(CultureInfo.InvariantCulture, $"cmid {bank.Id.Value}")));
+        var message =
+            $"Multiple shared Question Banks match '{targetName}' ({matchingIds}). Specify a unique bank name with --question-bank or QuestionBank.";
+        blockers.Add(new ApplyBlocker(Kind: ApplyBlockerKind.AmbiguousQuestionBank, Message: message));
+        return OptionalPlannedQuestionBank.Null;
     }
 
     /// <summary>
@@ -105,29 +148,34 @@ public static class ApplyPlanner
             return [];
         }
         var collisions = new List<string>();
-        var importCategoryOwners = new Dictionary<string, Language>(CategoryPaths.Comparer);
+        var importCategoryOwners = new Dictionary<BankCategoryKey, Language>();
         var quizTitleOwners = new Dictionary<string, Language>(StringComparer.OrdinalIgnoreCase);
-        var categoryIdOwners = new Dictionary<string, Dictionary<string, Language>>(CategoryPaths.Comparer);
+        var categoryIdOwners = new Dictionary<BankCategoryKey, Dictionary<string, Language>>();
 
         foreach (var plan in plans)
         {
             var language = plan.Request.Language;
+            var bankScope = BankScopeKey(plan);
             var importCategories = plan.Questions
                 .Where(question => question.IsImported)
                 .Select(question => question.Category.Value)
                 .Distinct(CategoryPaths.Comparer);
             foreach (var category in importCategories)
             {
-                if (importCategoryOwners.TryGetValue(category, out var firstLanguage))
+                var scopeKey = new BankCategoryKey(
+                    BankScope: bankScope,
+                    Category: category.ToLowerInvariant());
+                if (importCategoryOwners.TryGetValue(scopeKey, out var firstLanguage))
                 {
                     const string hint =
                         "Ensure CategoryPathSelector incorporates the base category, or apply one language at a time with --language.";
-                    var message = $"Languages '{firstLanguage}' and '{language}' both import questions into category '{category}'. {hint}";
+                    var bankSuffix = BankScopeSuffix(plan);
+                    var message = $"Languages '{firstLanguage}' and '{language}' both import questions into category '{category}'{bankSuffix}. {hint}";
                     collisions.Add(message);
                 }
                 else
                 {
-                    importCategoryOwners[category] = language;
+                    importCategoryOwners[scopeKey] = language;
                 }
             }
 
@@ -151,14 +199,18 @@ public static class ApplyPlanner
                 Debug.Assert(planned.Question.IdNumber.HasValue, "Built quiz questions always have an idnumber.");
                 var category = planned.Category.Value;
                 var idNumber = planned.Question.IdNumber.Value.Value;
-                if (!seenInPlan.Add((category.ToLowerInvariant(), idNumber.ToLowerInvariant())))
+                var normalizedCategory = category.ToLowerInvariant();
+                if (!seenInPlan.Add((normalizedCategory, idNumber.ToLowerInvariant())))
                 {
                     continue;
                 }
-                if (!categoryIdOwners.TryGetValue(category, out var idOwners))
+                var scopeKey = new BankCategoryKey(
+                    BankScope: bankScope,
+                    Category: normalizedCategory);
+                if (!categoryIdOwners.TryGetValue(scopeKey, out var idOwners))
                 {
                     idOwners = new Dictionary<string, Language>(StringComparer.OrdinalIgnoreCase);
-                    categoryIdOwners[category] = idOwners;
+                    categoryIdOwners[scopeKey] = idOwners;
                 }
                 if (idOwners.TryGetValue(idNumber, out var firstIdLanguage))
                 {
@@ -180,11 +232,39 @@ public static class ApplyPlanner
                 var idList = string.Join(separator: ", ", values: ids);
                 const string hint =
                     "Ensure CategoryPathSelector separates languages, or apply one language at a time with --language.";
-                var message = $"Languages '{firstIdLanguage}' and '{language}' both plan question idnumber(s) ({idList}) in category '{category}'. {hint}";
+                var bankSuffix = BankScopeSuffix(plan);
+                var message = $"Languages '{firstIdLanguage}' and '{language}' both plan question idnumber(s) ({idList}) in category '{category}'{bankSuffix}. {hint}";
                 collisions.Add(message);
             }
         }
         return collisions;
+    }
+
+    private readonly record struct BankCategoryKey(string BankScope, string Category);
+
+    private static string BankScopeKey(ApplyPlan plan)
+    {
+        if (plan.Snapshot.QuestionBankMode != QuestionBankMode.SharedModule)
+        {
+            return "";
+        }
+        var bankName = plan.QuestionBank.HasValue
+            ? plan.QuestionBank.ValueOrThrow.Name
+            : TargetQuestionBankName(plan.Request);
+        return QuestionBankNames.Normalize(bankName)
+            .ToLowerInvariant();
+    }
+
+    private static string BankScopeSuffix(ApplyPlan plan)
+    {
+        if (plan.Snapshot.QuestionBankMode != QuestionBankMode.SharedModule)
+        {
+            return "";
+        }
+        var bankName = plan.QuestionBank.HasValue
+            ? plan.QuestionBank.ValueOrThrow.Name
+            : TargetQuestionBankName(plan.Request);
+        return $" in Question Bank '{bankName}'";
     }
 
     private static BaseCategoryPath LanguageBaseCategory(MoodleApplyRequest request)

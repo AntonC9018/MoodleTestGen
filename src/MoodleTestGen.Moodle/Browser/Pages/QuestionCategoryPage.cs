@@ -12,16 +12,110 @@ internal sealed record CategoryRow(MoodleCategoryRef Ref, string Name, string Pa
 
 internal sealed record CourseCategories(MoodleCourse Course, IReadOnlyList<ExistingCategory> Categories);
 
+internal sealed record ModuleCategories(
+    QuestionBankLocation Location,
+    IReadOnlyList<ExistingCategory> Categories);
+
+internal sealed record PreflightBankProbe(
+    QuestionBankMode Mode,
+    CourseCategories? CourseCategories,
+    CourseQuestionBanks? SharedBanks);
+
 /// <summary>
-/// Reads the course's Question Bank Categories from the category management page. Moodle 4.5 renders
+/// Reads Question Bank Categories from the category management page. Moodle 4.5+ renders
 /// a reactive list with <c>data-*</c> attributes; 4.1 to 4.4 render nested links. The category
 /// <c>select</c>s elsewhere are not used because their labels are ambiguous.
 /// </summary>
 internal sealed partial class QuestionCategoryPage(MoodleBrowserSession session)
 {
-    public async Task<CourseCategories> ReadAsync(MoodleCourseId courseId)
+    private static readonly string[] CategoryOrQuestionBanksPageIds =
+    [
+        MoodleSelectors.PageIds.Categories,
+        MoodleSelectors.PageIds.QuestionBanks,
+    ];
+
+    /// <summary>
+    /// Auto-detects Moodle 4.1–4.5 (course Question Bank) vs Moodle 5.0+ (shared <c>mod_qbank</c>
+    /// banks) by opening <c>category.php?courseid=</c>, which redirects to <c>question/banks.php</c>
+    /// on Moodle 5.0+.
+    /// </summary>
+    public async Task<PreflightBankProbe> ProbeCourseOrQuestionBanksAsync(
+        MoodleCourseId courseId,
+        CancellationToken cancellationToken = default)
     {
-        await session.GotoAsync(relativeUrl: MoodleUrls.Categories(courseId), expectedPageId: MoodleSelectors.PageIds.Categories);
+        var bodyId = await session.GotoAnyAsync(
+            relativeUrl: MoodleUrls.Categories(courseId),
+            expectedPageIds: CategoryOrQuestionBanksPageIds,
+            cancellationToken: cancellationToken);
+        if (bodyId == MoodleSelectors.PageIds.QuestionBanks)
+        {
+            var sharedBanks = await new QuestionBanksPage(session).ReadCurrentPageAsync(courseId, cancellationToken);
+            return new PreflightBankProbe(
+                Mode: QuestionBankMode.SharedModule,
+                CourseCategories: null,
+                SharedBanks: sharedBanks);
+        }
+        var courseCategories = await ReadCourseCategoriesFromCurrentPageAsync(courseId);
+        return new PreflightBankProbe(
+            Mode: QuestionBankMode.Course,
+            CourseCategories: courseCategories,
+            SharedBanks: null);
+    }
+
+    public async Task<ModuleCategories> ReadModuleAsync(
+        MoodleCourseId courseId,
+        MoodleCourseModuleId questionBankId,
+        CancellationToken cancellationToken = default)
+    {
+        var location = await ReadModuleContextAsync(courseId, questionBankId, cancellationToken);
+        var rows = await ReadRowsAsync();
+        var categories = CategoryTree.BuildPaths(rows, location.Context);
+        return new ModuleCategories(Location: location, Categories: categories);
+    }
+
+    public async Task<QuestionBankLocation> ReadModuleContextAsync(
+        MoodleCourseId courseId,
+        MoodleCourseModuleId questionBankId,
+        CancellationToken cancellationToken = default)
+    {
+        await session.GotoAsync(
+            relativeUrl: MoodleUrls.Categories(questionBankId),
+            expectedPageId: MoodleSelectors.PageIds.Categories,
+            cancellationToken: cancellationToken);
+        var config = await session.ReadConfigAsync();
+        if (config.CourseId != courseId.Value)
+        {
+            throw new MoodleAutomationException(MoodleProblem.CourseMismatch, detail: "");
+        }
+        if (!config.ContextId.HasValue)
+        {
+            throw new MoodleAutomationException(
+                MoodleProblem.UnexpectedPage,
+                detail: "M.cfg.contextid is missing or non-positive.");
+        }
+        return QuestionBankLocation.ForModule(moduleId: questionBankId, contextId: config.ContextId.ValueOrThrow);
+    }
+
+    public async Task<IReadOnlyList<ExistingCategory>> ReadAsync(
+        MoodleCourseId courseId,
+        QuestionBankLocation location,
+        CancellationToken cancellationToken = default)
+    {
+        await session.GotoAsync(
+            relativeUrl: MoodleUrls.Categories(location),
+            expectedPageId: MoodleSelectors.PageIds.Categories,
+            cancellationToken: cancellationToken);
+        var config = await session.ReadConfigAsync();
+        if (config.CourseId != courseId.Value)
+        {
+            throw new MoodleAutomationException(MoodleProblem.CourseMismatch, detail: "");
+        }
+        var rows = await ReadRowsAsync();
+        return CategoryTree.BuildPaths(rows, location.Context);
+    }
+
+    private async Task<CourseCategories> ReadCourseCategoriesFromCurrentPageAsync(MoodleCourseId courseId)
+    {
         var config = await session.ReadConfigAsync();
         if (config.CourseId != courseId.Value)
         {

@@ -87,21 +87,49 @@ public sealed class BrowserHelpersTests
     }
 
     [Fact]
-    public void QuestionBankUrlSelectsOneCategoryIncludingHiddenQuestions()
+    public void QuestionBankLocationBuildsCourseAndModuleUrlsAndEnforcesKind()
     {
         var categoryId = new MoodleCategoryId(12);
-        var contextId = new MoodleContextId(11);
-        var category = new MoodleCategoryRef(Category: categoryId, Context: contextId);
+        var courseContext = new MoodleContextId(11);
+        var moduleContext = new MoodleContextId(99);
+        var category = new MoodleCategoryRef(Category: categoryId, Context: courseContext);
         var course = new MoodleCourseId(2);
+        var module = new MoodleCourseModuleId(55);
 
-        var escapedUrl = MoodleUrls.QuestionBank(course, category);
-        var url = Uri.UnescapeDataString(escapedUrl);
+        var courseLocation = QuestionBankLocation.ForCourse(courseId: course, contextId: courseContext);
+        var moduleLocation = QuestionBankLocation.ForModule(moduleId: module, contextId: moduleContext);
 
-        Assert.StartsWith(expectedStartString: "question/edit.php?courseid=2&cat=12,11&qperpage=4000", actualString: url);
-        Assert.Contains(expectedSubstring: "showhidden=1", actualString: url);
-        Assert.Contains(expectedSubstring: "\"values\":[\"12\"]", actualString: url);
-        Assert.Contains(expectedSubstring: "\"hidden\":{\"jointype\":1,\"values\":[1]}", actualString: url);
-        Assert.Contains(expectedSubstring: "\"includesubcategories\":false", actualString: url);
+        Assert.Equal(expected: QuestionBankLocationKind.Course, actual: courseLocation.Kind);
+        Assert.Equal(expected: course, actual: courseLocation.CourseId);
+        Assert.Equal(expected: courseContext, actual: courseLocation.Context);
+        Assert.Throws<InvalidOperationException>(() => _ = courseLocation.ModuleId);
+
+        Assert.Equal(expected: QuestionBankLocationKind.Module, actual: moduleLocation.Kind);
+        Assert.Equal(expected: module, actual: moduleLocation.ModuleId);
+        Assert.Equal(expected: moduleContext, actual: moduleLocation.Context);
+        Assert.Throws<InvalidOperationException>(() => _ = moduleLocation.CourseId);
+
+        var escapedCourseUrl = MoodleUrls.QuestionBank(courseLocation, category);
+        var courseUrl = Uri.UnescapeDataString(escapedCourseUrl);
+        Assert.StartsWith(expectedStartString: "question/edit.php?courseid=2&cat=12,11&qperpage=4000", actualString: courseUrl);
+        Assert.Contains(expectedSubstring: "showhidden=1", actualString: courseUrl);
+        Assert.Contains(expectedSubstring: "\"values\":[\"12\"]", actualString: courseUrl);
+        Assert.Contains(expectedSubstring: "\"hidden\":{\"jointype\":1,\"values\":[1]}", actualString: courseUrl);
+        Assert.Contains(expectedSubstring: "\"includesubcategories\":false", actualString: courseUrl);
+
+        var moduleCategory = new MoodleCategoryRef(Category: categoryId, Context: moduleContext);
+        var escapedModuleUrl = MoodleUrls.QuestionBank(moduleLocation, moduleCategory);
+        var moduleUrl = Uri.UnescapeDataString(escapedModuleUrl);
+        Assert.StartsWith(expectedStartString: "question/edit.php?cmid=55&cat=12,99&qperpage=4000", actualString: moduleUrl);
+
+        Assert.Equal(expected: "question/bank/managecategories/category.php?courseid=2", actual: MoodleUrls.Categories(courseLocation));
+        Assert.Equal(expected: "question/bank/managecategories/category.php?cmid=55", actual: MoodleUrls.Categories(moduleLocation));
+        Assert.Equal(expected: "question/bank/importquestions/import.php?courseid=2", actual: MoodleUrls.Import(courseLocation));
+        Assert.Equal(expected: "question/bank/importquestions/import.php?cmid=55", actual: MoodleUrls.Import(moduleLocation));
+        Assert.Equal(expected: "question/banks.php?courseid=2", actual: MoodleUrls.QuestionBanks(course));
+        Assert.Equal(
+            expected: "course/modedit.php?add=qbank&course=2&section=0&return=0&sr=0",
+            actual: MoodleUrls.NewQuestionBank(course));
     }
 
     [Fact]
@@ -233,30 +261,38 @@ public sealed class BrowserHelpersTests
     }
 
     [Theory]
-    // Moodle 4.3-4.5+: M.cfg.userId is present.
-    [InlineData(true, true, 2, true, true, false, true)]
-    [InlineData(true, true, 0, true, true, true, false)]
-    [InlineData(true, true, 0, true, true, false, false)]
-    [InlineData(true, true, 2, false, true, false, false)]
-    // Moodle 4.1-4.2: M.cfg.userId is absent; body.notloggedin decides.
-    [InlineData(true, false, 2, true, true, false, true)]
-    [InlineData(true, false, 0, true, true, false, true)]
-    [InlineData(true, false, 0, true, true, true, false)]
-    [InlineData(true, false, 2, true, true, true, false)]
-    [InlineData(true, false, 0, false, true, false, false)]
-    [InlineData(true, false, 0, true, false, false, false)]
+    // Moodle 4.3-5.0+: M.cfg.userId is present (0 = anonymous, 1 = guest, >= 2 = signed-in user).
+    [InlineData(true, true, 2, true, true, false, false, true)]
+    [InlineData(true, true, 2, true, true, false, true, true)]
+    [InlineData(true, true, 1, true, true, false, false, false)]
+    [InlineData(true, true, 1, true, true, false, true, false)]
+    [InlineData(true, true, 0, true, true, true, false, false)]
+    [InlineData(true, true, 0, true, true, false, false, false)]
+    [InlineData(true, true, 2, false, true, false, false, false)]
+    // Moodle 4.1-4.2: M.cfg.userId is absent; body.notloggedin and login prompt decide.
+    [InlineData(true, false, 2, true, true, false, false, true)]
+    [InlineData(true, false, 0, true, true, false, false, true)]
+    [InlineData(true, false, 2, true, true, false, true, false)]
+    [InlineData(true, false, 0, true, true, false, true, false)]
+    [InlineData(true, false, 0, true, true, true, false, false)]
+    [InlineData(true, false, 2, true, true, true, false, false)]
+    [InlineData(true, false, 0, false, true, false, false, false)]
+    [InlineData(true, false, 0, true, false, false, false, false)]
     // Blank or error page without window.M.cfg.
-    [InlineData(false, false, 0, false, true, false, false)]
-    [InlineData(false, false, 0, true, true, false, false)]
-    public void PageConfigIsSignedInHandlesMoodle41AndMoodle45(
+    [InlineData(false, false, 0, false, true, false, false, false)]
+    [InlineData(false, false, 0, true, true, false, false, false)]
+    public void PageConfigIsSignedInHandlesMoodle41ThroughMoodle50AndGuestAutoLogin(
         bool hasMoodleConfig,
         bool hasConfigUserId,
         int userId,
         bool hasSesskey,
         bool hasBody,
         bool hasNotLoggedInClass,
+        bool hasLoginPrompt,
         bool expectedSignedIn)
     {
+        var courseContextId = new MoodleContextId(11);
+        var contextId = new MoodleContextId(44);
         var config = new MoodlePageConfig(
             HasMoodleConfig: hasMoodleConfig,
             HasConfigUserId: hasConfigUserId,
@@ -264,15 +300,17 @@ public sealed class BrowserHelpersTests
             HasSesskey: hasSesskey,
             HasBody: hasBody,
             HasNotLoggedInClass: hasNotLoggedInClass,
+            HasLoginPrompt: hasLoginPrompt,
             CourseId: 2,
-            CourseContextId: new MoodleContextId(11),
+            CourseContextId: courseContextId,
+            ContextId: contextId,
             Language: "en");
 
         Assert.Equal(expected: expectedSignedIn, actual: config.IsSignedIn);
     }
 
     [Fact]
-    public void PageConfigFromJsonParsesScriptPayload()
+    public void PageConfigFromJsonParsesScriptPayloadIncludingContextIdAndLoginPrompt()
     {
         using var document = JsonDocument.Parse("""
             {
@@ -282,8 +320,10 @@ public sealed class BrowserHelpersTests
                 "hasSesskey": true,
                 "hasBody": true,
                 "hasNotLoggedInClass": false,
+                "hasLoginPrompt": false,
                 "courseId": 5,
                 "courseContextId": 21,
+                "contextId": 88,
                 "language": "en"
             }
             """);
@@ -297,17 +337,20 @@ public sealed class BrowserHelpersTests
         Assert.True(config.HasSesskey);
         Assert.True(config.HasBody);
         Assert.False(config.HasNotLoggedInClass);
+        Assert.False(config.HasLoginPrompt);
         Assert.Equal(expected: 5, actual: config.CourseId);
         Assert.True(config.CourseContextId.HasValue);
         Assert.Equal(expected: new MoodleContextId(21), actual: config.CourseContextId.ValueOrThrow);
+        Assert.True(config.ContextId.HasValue);
+        Assert.Equal(expected: new MoodleContextId(88), actual: config.ContextId.ValueOrThrow);
         Assert.Equal(expected: "en", actual: config.Language);
     }
 
     [Theory]
-    [InlineData("""{"hasMoodleConfig":true,"hasConfigUserId":true,"userId":2,"hasSesskey":true,"hasBody":true,"hasNotLoggedInClass":false,"courseId":5,"courseContextId":0,"language":"en"}""")]
-    [InlineData("""{"hasMoodleConfig":true,"hasConfigUserId":true,"userId":2,"hasSesskey":true,"hasBody":true,"hasNotLoggedInClass":false,"courseId":5,"courseContextId":-3,"language":"en"}""")]
-    [InlineData("""{"hasMoodleConfig":true,"hasConfigUserId":true,"userId":2,"hasSesskey":true,"hasBody":true,"hasNotLoggedInClass":false,"courseId":5,"language":"en"}""")]
-    public void PageConfigFromJsonMapsMissingOrNonPositiveCourseContextIdToNull(string json)
+    [InlineData("""{"hasMoodleConfig":true,"hasConfigUserId":true,"userId":2,"hasSesskey":true,"hasBody":true,"hasNotLoggedInClass":false,"hasLoginPrompt":false,"courseId":5,"courseContextId":0,"contextId":0,"language":"en"}""")]
+    [InlineData("""{"hasMoodleConfig":true,"hasConfigUserId":true,"userId":2,"hasSesskey":true,"hasBody":true,"hasNotLoggedInClass":false,"hasLoginPrompt":false,"courseId":5,"courseContextId":-3,"contextId":-1,"language":"en"}""")]
+    [InlineData("""{"hasMoodleConfig":true,"hasConfigUserId":true,"userId":2,"hasSesskey":true,"hasBody":true,"hasNotLoggedInClass":false,"hasLoginPrompt":false,"courseId":5,"language":"en"}""")]
+    public void PageConfigFromJsonMapsMissingOrNonPositiveContextIdsToNull(string json)
     {
         using var document = JsonDocument.Parse(json);
 
@@ -315,6 +358,8 @@ public sealed class BrowserHelpersTests
 
         Assert.False(config.CourseContextId.HasValue);
         Assert.Equal(expected: OptionalMoodleContextId.Null, actual: config.CourseContextId);
+        Assert.False(config.ContextId.HasValue);
+        Assert.Equal(expected: OptionalMoodleContextId.Null, actual: config.ContextId);
     }
 
     [Fact]
@@ -915,21 +960,93 @@ public sealed class BrowserHelpersTests
     }
 
     [Fact]
-    public void PreflightSnapshotPreservesFourValueDeconstructionAndEnumValues()
+    public void SharedBanksAndQuizIndexParsersNormalizeAndDeduplicateByCmid()
     {
-        var snapshot = new Fixtures().Snapshot();
-        var (course, categories, questions, quizzes) = snapshot;
+        using var banksDoc = JsonDocument.Parse("""
+            [
+                { "cmid": 12, "name": "  Exam\n  2026  " },
+                { "cmid": 12, "name": "Duplicate Cmid" },
+                { "cmid": 0, "name": "Invalid Cmid" },
+                { "cmid": 15, "name": "   " },
+                { "cmid": 18, "name": "Course Question Bank" }
+            ]
+            """);
+        var banks = QuestionBanksPage.ParseSharedBanks(banksDoc.RootElement);
+        Assert.Equal(expected: 2, actual: banks.Count);
+        Assert.Equal(expected: 12, actual: banks[0].Id.Value);
+        Assert.Equal(expected: "Exam 2026", actual: banks[0].Name);
+        Assert.Equal(expected: 18, actual: banks[1].Id.Value);
+        Assert.Equal(expected: "Course Question Bank", actual: banks[1].Name);
 
-        Assert.Equal(expected: Fixtures.CourseId, actual: course.Id);
-        Assert.Empty(categories);
-        Assert.Empty(questions);
-        Assert.Empty(quizzes);
+        using var quizzesDoc = JsonDocument.Parse("""
+            [
+                { "cmid": 31, "title": "Quiz A" },
+                { "cmid": 31, "title": "Quiz A Duplicate" },
+                { "cmid": 0, "title": "Invalid" },
+                { "cmid": 32, "title": "" },
+                { "cmid": 33, "title": "Quiz B" }
+            ]
+            """);
+        var quizzes = QuizIndexPage.ParseQuizzes(quizzesDoc.RootElement);
+        Assert.Equal(expected: 2, actual: quizzes.Count);
+        Assert.Equal(expected: 31, actual: quizzes[0].Id.Value);
+        Assert.Equal(expected: "Quiz A", actual: quizzes[0].Title);
+        Assert.Equal(expected: 33, actual: quizzes[1].Id.Value);
+        Assert.Equal(expected: "Quiz B", actual: quizzes[1].Title);
+    }
+
+    [Fact]
+    public void EnumValuesAndStepMetadataIncludeMoodle50QuestionBankMembers()
+    {
         Assert.Equal(expected: 4, actual: (int) MoodleApplyStep.ImportQuestions);
         Assert.Equal(expected: 10, actual: (int) MoodleApplyStep.PublishQuiz);
         Assert.Equal(expected: 11, actual: (int) MoodleApplyStep.ReadSections);
+        Assert.Equal(expected: 12, actual: (int) MoodleApplyStep.ReadQuestionBanks);
+        Assert.Equal(expected: 13, actual: (int) MoodleApplyStep.CreateQuestionBank);
+        Assert.False(MoodleApplySteps.IsMutating(MoodleApplyStep.ReadQuestionBanks));
+        Assert.True(MoodleApplySteps.IsMutating(MoodleApplyStep.CreateQuestionBank));
+        Assert.Equal(expected: "reading the course Question Banks", actual: MoodleApplySteps.Describe(MoodleApplyStep.ReadQuestionBanks));
+        Assert.Equal(expected: "creating the Question Bank", actual: MoodleApplySteps.Describe(MoodleApplyStep.CreateQuestionBank));
+
         Assert.Equal(expected: 16, actual: (int) MoodleProblem.QuestionNotOffered);
         Assert.Equal(expected: 17, actual: (int) MoodleProblem.SlotCountMismatch);
         Assert.Equal(expected: 18, actual: (int) MoodleProblem.SectionChanged);
+        Assert.Equal(expected: 19, actual: (int) MoodleProblem.QuestionBankChanged);
+        Assert.Equal(expected: 20, actual: (int) MoodleProblem.QuestionBankNotFound);
+        Assert.Equal(expected: 21, actual: (int) MoodleProblem.AmbiguousQuestionBank);
+
+        var bankChangedMessage = new MoodleAutomationException(MoodleProblem.QuestionBankChanged, detail: "").Message;
+        var bankNotFoundMessage = new MoodleAutomationException(MoodleProblem.QuestionBankNotFound, detail: "").Message;
+        var ambiguousBankMessage = new MoodleAutomationException(MoodleProblem.AmbiguousQuestionBank, detail: "").Message;
+        Assert.Contains(expectedSubstring: "changed after preflight", actualString: bankChangedMessage);
+        Assert.Contains(expectedSubstring: "could not be found", actualString: bankNotFoundMessage);
+        Assert.Contains(expectedSubstring: "Multiple shared Question Banks", actualString: ambiguousBankMessage);
+
+        Assert.False(OptionalPlannedQuestionBank.Null.HasValue);
+        Assert.Throws<InvalidOperationException>(() => _ = OptionalPlannedQuestionBank.Null.ValueOrThrow);
+    }
+
+    [Fact]
+    public void AllLabelExtractionScriptsUseSharedBootstrap5HiddenTextStripping()
+    {
+        string[] scripts =
+        [
+            MoodleSelectors.Course.ReadSectionsScript,
+            MoodleSelectors.QuizIndex.ReadLinksScript,
+            MoodleSelectors.Categories.ReadClassicScript,
+            MoodleSelectors.QuestionBank.ReadRowsScript,
+            MoodleSelectors.QuestionBanks.ReadSharedBanksScript,
+        ];
+        foreach (var script in scripts)
+        {
+            Assert.Contains(expectedSubstring: ".visually-hidden", actualString: script);
+            Assert.Contains(expectedSubstring: ".visually-hidden-focusable", actualString: script);
+            Assert.Contains(expectedSubstring: ".sr-only", actualString: script);
+            Assert.Contains(expectedSubstring: ".accesshide", actualString: script);
+        }
+        Assert.Contains(expectedSubstring: "userId > 1", actualString: MoodleSelectors.Page.SignedInOnOriginScript);
+        Assert.Contains(expectedSubstring: "hasLoginPrompt", actualString: MoodleSelectors.Page.SignedInOnOriginScript);
+        Assert.Contains(expectedSubstring: "contextid", actualString: MoodleSelectors.Page.ReadConfigScript);
     }
 
     private static void WriteZipTextEntry(ZipArchive archive, string entryName, string content)

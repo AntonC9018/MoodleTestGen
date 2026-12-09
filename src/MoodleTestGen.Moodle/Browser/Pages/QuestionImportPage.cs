@@ -15,13 +15,13 @@ internal sealed class QuestionImportPage(MoodleBrowserSession session)
     private IPage Page => session.Page;
 
     public async Task ImportAsync(
-        MoodleCourseId course,
+        QuestionBankLocation location,
         string xmlFilePath,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         await session.GotoAsync(
-            relativeUrl: MoodleUrls.Import(course),
+            relativeUrl: MoodleUrls.Import(location),
             expectedPageId: MoodleSelectors.PageIds.Import,
             cancellationToken: cancellationToken);
         var expandAll = Page.Locator(MoodleSelectors.Page.ExpandAll);
@@ -36,9 +36,15 @@ internal sealed class QuestionImportPage(MoodleBrowserSession session)
         await TaskCancellation.AwaitAsync(
             Page.Locator(Selectors.CategoryFromFile).CheckAsync(),
             cancellationToken);
-        await TaskCancellation.AwaitAsync(
-            Page.Locator(Selectors.ContextFromFile).CheckAsync(),
-            cancellationToken);
+        var contextFromFile = Page.Locator(Selectors.ContextFromFile);
+        if (location.Kind == QuestionBankLocationKind.Course)
+        {
+            await TaskCancellation.AwaitAsync(contextFromFile.CheckAsync(), cancellationToken);
+        }
+        else
+        {
+            await TaskCancellation.AwaitAsync(contextFromFile.UncheckAsync(), cancellationToken);
+        }
         await TaskCancellation.AwaitAsync(
             Page.Locator(Selectors.MatchGrades).SelectOptionAsync(MatchGradesError),
             cancellationToken);

@@ -97,6 +97,8 @@ public enum ApplyBlockerKind
     SectionNotFound,
     /// <summary>Multiple course sections match the requested section name.</summary>
     AmbiguousSectionName,
+    /// <summary>Multiple shared Question Banks match the target bank name on Moodle 5.0+.</summary>
+    AmbiguousQuestionBank,
 }
 
 public sealed record ApplyBlocker(ApplyBlockerKind Kind, string Message);
@@ -156,6 +158,45 @@ public readonly record struct OptionalPlannedSection
     public static implicit operator OptionalPlannedSection(PlannedSection value) => Some(value);
 }
 
+/// <summary>The Moodle 5.0+ shared <c>mod_qbank</c> Question Bank resolved or planned for an apply.</summary>
+public readonly record struct PlannedQuestionBank(
+    string Name,
+    OptionalMoodleCourseModuleId ExistingId)
+{
+    public bool WillCreate => !ExistingId.HasValue;
+}
+
+public readonly record struct OptionalPlannedQuestionBank
+{
+    private readonly PlannedQuestionBank _value;
+
+    private OptionalPlannedQuestionBank(PlannedQuestionBank value, bool hasValue)
+    {
+        _value = value;
+        HasValue = hasValue;
+    }
+
+    public bool HasValue { get; }
+
+    public PlannedQuestionBank ValueOrThrow
+    {
+        get
+        {
+            if (!HasValue)
+            {
+                throw new InvalidOperationException("No shared Question Bank was planned for this apply.");
+            }
+            return _value;
+        }
+    }
+
+    public static OptionalPlannedQuestionBank Null => default;
+
+    public static OptionalPlannedQuestionBank Some(PlannedQuestionBank value) => new(value: value, hasValue: true);
+
+    public static implicit operator OptionalPlannedQuestionBank(PlannedQuestionBank value) => Some(value);
+}
+
 public sealed record PlannedQuestion(
     QuizQuestion Question,
     FullCategoryPath Category,
@@ -189,6 +230,12 @@ public sealed record ApplyPlan
 
     /// <summary>The resolved course section, or <see cref="OptionalPlannedSection.Null"/> when section resolution blocked the plan.</summary>
     public OptionalPlannedSection Section { get; init; } = OptionalPlannedSection.Null;
+
+    /// <summary>
+    /// The planned shared Question Bank on Moodle 5.0+, or <see cref="OptionalPlannedQuestionBank.Null"/>
+    /// on Moodle 4.1–4.5 or when bank resolution was blocked by ambiguity.
+    /// </summary>
+    public OptionalPlannedQuestionBank QuestionBank { get; init; } = OptionalPlannedQuestionBank.Null;
 
     public bool IsReady => Blockers.Count == 0;
     public int ImportCount => Questions.Count(question => question.IsImported);

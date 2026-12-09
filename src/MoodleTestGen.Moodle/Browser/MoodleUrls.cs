@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json.Nodes;
 
@@ -20,12 +21,33 @@ internal static class MoodleUrls
         return Format($"question/bank/managecategories/category.php?courseid={course.Value}");
     }
 
+    public static string Categories(MoodleCourseModuleId questionBank)
+    {
+        return Format($"question/bank/managecategories/category.php?cmid={questionBank.Value}");
+    }
+
+    public static string Categories(QuestionBankLocation location)
+    {
+        var scope = BankScopeQuery(location);
+        return Format($"question/bank/managecategories/category.php?{scope}");
+    }
+
+    public static string QuestionBanks(MoodleCourseId course)
+    {
+        return Format($"question/banks.php?courseid={course.Value}");
+    }
+
+    public static string NewQuestionBank(MoodleCourseId course)
+    {
+        return Format($"course/modedit.php?add=qbank&course={course.Value}&section=0&return=0&sr=0");
+    }
+
     /// <summary>
     /// The question bank for exactly one category, including hidden questions. Moodle 4.3+ reads the
     /// <c>filter</c> JSON; 4.1 and 4.2 read <c>cat</c>, <c>recurse</c> and <c>showhidden</c>. Each
     /// version ignores the other's parameters.
     /// </summary>
-    public static string QuestionBank(MoodleCourseId course, MoodleCategoryRef category)
+    public static string QuestionBank(QuestionBankLocation location, MoodleCategoryRef category)
     {
         var categoryId = category.Category.Value.ToString(CultureInfo.InvariantCulture);
         var filter = new JsonObject
@@ -47,13 +69,15 @@ internal static class MoodleUrls
         };
         var filterJson = Uri.EscapeDataString(filter.ToJsonString());
         var cat = Uri.EscapeDataString(category.ToQueryValue());
+        var scope = BankScopeQuery(location);
         return Format(
-            $"question/edit.php?courseid={course.Value}&cat={cat}&qperpage={QuestionsPerPage}&recurse=0&showhidden=1&filter={filterJson}");
+            $"question/edit.php?{scope}&cat={cat}&qperpage={QuestionsPerPage}&recurse=0&showhidden=1&filter={filterJson}");
     }
 
-    public static string Import(MoodleCourseId course)
+    public static string Import(QuestionBankLocation location)
     {
-        return Format($"question/bank/importquestions/import.php?courseid={course.Value}");
+        var scope = BankScopeQuery(location);
+        return Format($"question/bank/importquestions/import.php?{scope}");
     }
 
     public static string QuizIndex(MoodleCourseId course) => Format($"mod/quiz/index.php?id={course.Value}");
@@ -80,6 +104,16 @@ internal static class MoodleUrls
     {
         var cat = Uri.EscapeDataString(category.ToQueryValue());
         return Format($"mod/quiz/edit.php?cmid={quiz.Value}&cat={cat}&qperpage={QuestionsPerPage}");
+    }
+
+    private static string BankScopeQuery(QuestionBankLocation location)
+    {
+        return location.Kind switch
+        {
+            QuestionBankLocationKind.Course => Format($"courseid={location.CourseId.Value}"),
+            QuestionBankLocationKind.Module => Format($"cmid={location.ModuleId.Value}"),
+            _ => throw new UnreachableException(),
+        };
     }
 
     private static string Format(FormattableString url) => url.ToString(CultureInfo.InvariantCulture);

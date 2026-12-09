@@ -18,6 +18,8 @@ public enum MoodleApplyStep
     VerifyQuiz,
     PublishQuiz,
     ReadSections,
+    ReadQuestionBanks,
+    CreateQuestionBank,
 }
 
 public static class MoodleApplySteps
@@ -30,6 +32,8 @@ public static class MoodleApplySteps
             .Set(MoodleApplyStep.ReadQuestions, "reading existing questions")
             .Set(MoodleApplyStep.ReadQuizzes, "reading existing Moodle Quizzes")
             .Set(MoodleApplyStep.ReadSections, "reading the course sections")
+            .Set(MoodleApplyStep.ReadQuestionBanks, "reading the course Question Banks")
+            .Set(MoodleApplyStep.CreateQuestionBank, "creating the Question Bank")
             .Set(MoodleApplyStep.ImportQuestions, "importing questions from Moodle XML")
             .Set(MoodleApplyStep.VerifyImport, "verifying the imported questions")
             .Set(MoodleApplyStep.CreateQuiz, "creating the Moodle Quiz")
@@ -41,6 +45,7 @@ public static class MoodleApplySteps
 
     /// <summary>The steps that change Moodle. Every other step only reads.</summary>
     public static EnumBitArray<MoodleApplyStep> Mutating { get; } = new(
+        MoodleApplyStep.CreateQuestionBank,
         MoodleApplyStep.ImportQuestions,
         MoodleApplyStep.CreateQuiz,
         MoodleApplyStep.AddQuestions,

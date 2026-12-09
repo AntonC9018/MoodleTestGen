@@ -10,6 +10,9 @@ internal sealed class Fixtures
     private readonly List<ExistingQuestion> _questions = [];
     private readonly List<ExistingQuiz> _quizzes = [];
     private readonly List<ExistingSection> _sections = [];
+    private readonly List<ExistingQuestionBank> _questionBanks = [];
+    private QuestionBankMode _questionBankMode = QuestionBankMode.Course;
+    private OptionalMoodleCourseModuleId _inspectedQuestionBank = OptionalMoodleCourseModuleId.Null;
     private int _nextId = 100;
 
     public static Quiz CreateQuiz(
@@ -58,7 +61,8 @@ internal sealed class Fixtures
         Quiz quiz,
         ConflictPolicy? policy = null,
         MoodleQuizSettings? settings = null,
-        MoodleSectionSelector? section = null)
+        MoodleSectionSelector? section = null,
+        string? questionBankName = null)
     {
         var language = quiz.Languages[0];
         return new MoodleApplyRequest
@@ -68,6 +72,7 @@ internal sealed class Fixtures
             CourseId = CourseId,
             QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, language),
             Section = section ?? MoodleSectionSelector.Default,
+            QuestionBankName = questionBankName,
             ConflictPolicy = policy ?? ConflictPolicy.AbortOnAnyConflict,
             Settings = settings ?? new MoodleQuizSettings(),
         };
@@ -127,6 +132,23 @@ internal sealed class Fixtures
         return sectionId;
     }
 
+    public void UseSharedQuestionBanks()
+    {
+        _questionBankMode = QuestionBankMode.SharedModule;
+    }
+
+    public MoodleCourseModuleId QuestionBank(string name, int? id = null, bool inspected = false)
+    {
+        _questionBankMode = QuestionBankMode.SharedModule;
+        var bankId = new MoodleCourseModuleId(id ?? NextId());
+        _questionBanks.Add(new ExistingQuestionBank(Id: bankId, Name: name));
+        if (inspected)
+        {
+            _inspectedQuestionBank = bankId;
+        }
+        return bankId;
+    }
+
     /// <summary>Adds the base category with every question of the quiz, as a previous apply would.</summary>
     public void PreviouslyApplied(Quiz quiz)
     {
@@ -152,6 +174,11 @@ internal sealed class Fixtures
             Categories: _categories.ToArray(),
             Questions: _questions.ToArray(),
             Quizzes: _quizzes.ToArray(),
-            Sections: _sections.ToArray());
+            Sections: _sections.ToArray())
+        {
+            QuestionBankMode = _questionBankMode,
+            QuestionBanks = _questionBanks.ToArray(),
+            InspectedQuestionBank = _inspectedQuestionBank,
+        };
     }
 }

@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Text.Json;
 using Anton.Utilities;
 using MoodleTestGen.Cli;
 using MoodleTestGen.Moodle.Browser;
+using MoodleTestGen.Moodle.Browser.Pages;
 
 namespace MoodleTestGen.Moodle.IntegrationTests;
 
@@ -247,6 +249,269 @@ public sealed class MoodleApplyTests
         var htmlPath = Path.Combine(path1: error.DiagnosticsDirectory, path2: "page.html");
         var html = await File.ReadAllTextAsync(htmlPath);
         Assert.DoesNotMatch(expectedRegexPattern: "sesskey\":\"(?!REDACTED)", actualString: html);
+    }
+
+    [MoodleDockerFact]
+    public async Task ApplyMultilingualQuizReusesSharedQuestionBankAcrossLanguages()
+    {
+        using var directory = new TestDirectory();
+        await using var applier = await MoodleQuizApplier.ConnectAsync(MoodleDockerEnvironment.Options(directory));
+        var name = UniqueName("Multi");
+        var sharedBankName = UniqueName("SharedBank");
+        var builder = new QuizBuilder();
+        builder.Languages(Language.En, Language.Ro);
+        builder.XmlOptions(options =>
+        {
+            options.BaseCategory = new BaseCategoryPath(name);
+        });
+        builder.QuestionSet("Set1", questions =>
+        {
+            questions.MultiChoice(question =>
+            {
+                question.Name("q1");
+                question.Question(text =>
+                {
+                    text.Text("What is 2 + 2?", Language.En);
+                    text.Text("Cat face 2 + 2?", Language.Ro);
+                });
+                question.Answer(answer =>
+                {
+                    answer.Text("4", Language.En);
+                    answer.Text("4", Language.Ro);
+                    answer.Correct();
+                });
+                question.Answer(answer =>
+                {
+                    answer.Text("5", Language.En);
+                    answer.Text("5", Language.Ro);
+                    answer.Wrong();
+                });
+            });
+        });
+        var quiz = builder.Build(name);
+
+        var enRequest = new MoodleApplyRequest
+        {
+            Quiz = quiz,
+            Language = Language.En,
+            CourseId = MoodleDockerEnvironment.CourseId,
+            QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, Language.En),
+            QuestionBankName = sharedBankName,
+        };
+        var roRequest = new MoodleApplyRequest
+        {
+            Quiz = quiz,
+            Language = Language.Ro,
+            CourseId = MoodleDockerEnvironment.CourseId,
+            QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, Language.Ro),
+            QuestionBankName = sharedBankName,
+        };
+
+        var enPlan = await applier.PlanAsync(enRequest);
+        var roPlan = await applier.PlanAsync(roRequest);
+        Assert.True(enPlan.IsReady, ApplyPlanReport.Render(enPlan));
+        Assert.True(roPlan.IsReady, ApplyPlanReport.Render(roPlan));
+        var collisions = ApplyPlanner.FindCrossLanguageCollisions([enPlan, roPlan]);
+        Assert.Empty(collisions);
+
+        if (enPlan.Snapshot.QuestionBankMode == QuestionBankMode.SharedModule)
+        {
+            Assert.True(enPlan.QuestionBank.HasValue);
+            Assert.True(enPlan.QuestionBank.ValueOrThrow.WillCreate);
+            Assert.True(roPlan.QuestionBank.HasValue);
+            Assert.True(roPlan.QuestionBank.ValueOrThrow.WillCreate);
+        }
+        else
+        {
+            Assert.Contains(expectedSubstring: "ignored", actualString: ApplyPlanReport.Render(enPlan));
+        }
+
+        var enResult = await applier.ApplyAsync(enPlan);
+        var roResult = await applier.ApplyAsync(roPlan);
+        Assert.Equal(expected: 1, actual: enResult.QuizSlots);
+        Assert.Equal(expected: 1, actual: roResult.QuizSlots);
+
+        if (enPlan.Snapshot.QuestionBankMode == QuestionBankMode.SharedModule)
+        {
+            var afterPlan = await applier.PlanAsync(enRequest);
+            var matchingBanks = afterPlan.Snapshot.QuestionBanks
+                .Where(bank => string.Equals(bank.Name, sharedBankName, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            var sharedBank = Assert.Single(matchingBanks);
+            Assert.True(afterPlan.QuestionBank.HasValue);
+            Assert.False(afterPlan.QuestionBank.ValueOrThrow.WillCreate);
+            Assert.Equal(expected: sharedBank.Id, actual: afterPlan.QuestionBank.ValueOrThrow.ExistingId.ValueOrThrow);
+        }
+    }
+
+    [MoodleDockerFact]
+    public async Task BrowserScriptsHandleMoodle50OverviewHiddenTextSharedBanksAndGuestAutoLogin()
+    {
+        using var directory = new TestDirectory();
+        await using var applier = await MoodleQuizApplier.ConnectAsync(MoodleDockerEnvironment.Options(directory));
+        var session = applier.Session;
+
+        // Verify live course/overview.php on Moodle 5.0+ when available.
+        var probe = await new QuestionCategoryPage(session).ProbeCourseOrQuestionBanksAsync(MoodleDockerEnvironment.CourseId);
+        if (probe.Mode == QuestionBankMode.SharedModule)
+        {
+            var overviewUrl = string.Create(
+                CultureInfo.InvariantCulture,
+                $"course/overview.php?id={MoodleDockerEnvironment.CourseId.Value}&expand[]=quiz");
+            await session.GotoAsync(relativeUrl: overviewUrl, expectedPageId: MoodleSelectors.PageIds.CourseOverview);
+            var overviewQuizzes = await new QuizIndexPage(session).ReadFromCurrentPageAsync(MoodleSelectors.PageIds.CourseOverview);
+            Assert.NotNull(overviewQuizzes);
+        }
+
+        var page = session.Page;
+
+        // 1. Real Moodle 5.0 course/overview.php DOM fixture with Bootstrap 5 .visually-hidden + duplicate cmid.
+        const string overviewHtml = """
+            <!doctype html>
+            <html>
+            <body id="page-course-overview">
+              <div id="region-main">
+                <div id="course-overview-page">
+                  <div class="collapsable-section mb-3" id="quiz_overview_collapsible">
+                    <div id="quiz_overview" class="content collapse show">
+                      <div class="course-overview">
+                        <table class="course-overview-table">
+                          <tbody>
+                            <tr data-mdl-overview-cmid="6">
+                              <td><a href="http://127.0.0.1:8500/mod/quiz/view.php?id=6" class="activityname">Exam 2026<span class="visually-hidden"> Quiz</span></a></td>
+                            </tr>
+                            <tr data-mdl-overview-cmid="6">
+                              <td><a href="http://127.0.0.1:8500/mod/quiz/view.php?id=6" class="activityname">Exam 2026</a></td>
+                            </tr>
+                            <tr data-mdl-overview-cmid="10">
+                              <td><a href="http://127.0.0.1:8500/mod/quiz/view.php?id=10" class="activityname">Midterm<span class="visually-hidden-focusable"> Skip</span></a></td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </body>
+            </html>
+            """;
+        await page.SetContentAsync(overviewHtml);
+        var parsedOverview = await new QuizIndexPage(session).ReadFromCurrentPageAsync(MoodleSelectors.PageIds.CourseOverview);
+        Assert.Equal(expected: 2, actual: parsedOverview.Count);
+        Assert.Equal(expected: 6, actual: parsedOverview[0].Id.Value);
+        Assert.Equal(expected: "Exam 2026", actual: parsedOverview[0].Title);
+        Assert.Equal(expected: 10, actual: parsedOverview[1].Id.Value);
+        Assert.Equal(expected: "Midterm", actual: parsedOverview[1].Title);
+
+        // Missing #course-overview-page container throws UnrecognizedPage instead of returning [].
+        await page.SetContentAsync("""<!doctype html><html><body id="page-course-overview"><div id="region-main"></div></body></html>""");
+        var missingContainerError = await Assert.ThrowsAsync<MoodleAutomationException>(
+            () => new QuizIndexPage(session).ReadFromCurrentPageAsync(MoodleSelectors.PageIds.CourseOverview));
+        Assert.Equal(expected: MoodleProblem.UnrecognizedPage, actual: missingContainerError.Problem);
+
+        // 2. Shared banks parsing excludes private quiz banks and icon-only links, and strips .visually-hidden.
+        const string banksHtml = """
+            <!doctype html>
+            <html>
+            <body id="page-question-banks">
+              <div id="region-main">
+                <div class="shared-banks">
+                  <div class="question-banks-list">
+                    <ul>
+                      <li>
+                        <a href="http://127.0.0.1:8500/mod/qbank/view.php?id=42"><img alt="icon" /></a>
+                        <a href="http://127.0.0.1:8500/mod/qbank/view.php?id=42">Shared Exam Bank<span class="visually-hidden"> Open</span></a>
+                      </li>
+                      <li>
+                        <a href="http://127.0.0.1:8500/question/edit.php?cmid=43">Direct Edit Bank<span class="badge">3</span></a>
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+                <div class="private-banks">
+                  <a href="http://127.0.0.1:8500/mod/quiz/view.php?id=99">Private Quiz Bank</a>
+                  <a href="http://127.0.0.1:8500/mod/qbank/view.php?id=98">Should Be Ignored</a>
+                </div>
+              </div>
+            </body>
+            </html>
+            """;
+        await page.SetContentAsync(banksHtml);
+        var bankPayload = await page.Locator(MoodleSelectors.QuestionBanks.BankLinks)
+            .EvaluateAllAsync<JsonElement>(MoodleSelectors.QuestionBanks.ReadSharedBanksScript);
+        var sharedBanks = QuestionBanksPage.ParseSharedBanks(bankPayload);
+        Assert.Equal(expected: 2, actual: sharedBanks.Count);
+        Assert.Equal(expected: 42, actual: sharedBanks[0].Id.Value);
+        Assert.Equal(expected: "Shared Exam Bank", actual: sharedBanks[0].Name);
+        Assert.Equal(expected: 43, actual: sharedBanks[1].Id.Value);
+        Assert.Equal(expected: "Direct Edit Bank", actual: sharedBanks[1].Name);
+
+        // 3. Bootstrap 5 .visually-hidden stripping on course sections.
+        const string sectionsHtml = """
+            <!doctype html>
+            <html>
+            <body id="page-course-view-topics">
+              <div id="region-main">
+                <ul data-for="course_sectionlist">
+                  <li data-for="section" data-number="1" data-id="15">
+                    <div class="course-section-header">
+                      <h3 id="sectionid-15-title" class="sectionname">
+                        <span class="visually-hidden">Select section </span>Examen<span class="visually-hidden"> Collapse</span><span class="visually-hidden-focusable"> Expand</span>
+                      </h3>
+                    </div>
+                  </li>
+                </ul>
+              </div>
+            </body>
+            </html>
+            """;
+        await page.SetContentAsync(sectionsHtml);
+        var sectionPayload = await page.Locator(MoodleSelectors.Course.SectionItems)
+            .EvaluateAllAsync<JsonElement>(MoodleSelectors.Course.ReadSectionsScript);
+        var parsedSections = CoursePage.ParseSections(sectionPayload);
+        var section = Assert.Single(parsedSections);
+        Assert.Equal(expected: "Examen", actual: section.Name);
+
+        // 4. Guest auto-login detection via ReadConfigScript: userId=1 (guest), 4.1-4.2 login prompt, and M.cfg.contextid.
+        await page.SetContentAsync("""
+            <!doctype html>
+            <html>
+            <body>
+              <div class="usermenu"><span class="login"><a href="https://sso.example.edu/auth">Log in</a></span></div>
+              <script>window.M = { cfg: { userId: 1, sesskey: 'abc', courseId: 2, courseContextId: 11, contextid: 77, language: 'en' } };</script>
+            </body>
+            </html>
+            """);
+        var guest50Config = await session.ReadConfigAsync();
+        Assert.False(guest50Config.IsSignedIn);
+        Assert.True(guest50Config.HasLoginPrompt);
+        Assert.Equal(expected: new MoodleContextId(77), actual: guest50Config.ContextId.ValueOrThrow);
+
+        await page.SetContentAsync("""
+            <!doctype html>
+            <html>
+            <body>
+              <div class="usermenu"><span class="login"><a href="https://sso.example.edu/auth">Log in</a></span></div>
+              <script>window.M = { cfg: { sesskey: 'abc', courseId: 2, courseContextId: 11, contextid: 77, language: 'en' } };</script>
+            </body>
+            </html>
+            """);
+        var guest41Config = await session.ReadConfigAsync();
+        Assert.False(guest41Config.IsSignedIn);
+        Assert.True(guest41Config.HasLoginPrompt);
+
+        await page.SetContentAsync("""
+            <!doctype html>
+            <html>
+            <body>
+              <div class="usermenu"><span class="login"><a href="https://sso.example.edu/auth">Log in</a></span></div>
+              <script>window.M = { cfg: { userId: 2, sesskey: 'abc', courseId: 2, courseContextId: 11, contextid: 77, language: 'en' } };</script>
+            </body>
+            </html>
+            """);
+        var signedInUserWithThemeLink = await session.ReadConfigAsync();
+        Assert.True(signedInUserWithThemeLink.IsSignedIn);
     }
 
     private static string UniqueName(string prefix) => $"IT {prefix} {Guid.NewGuid():N}"[..20];

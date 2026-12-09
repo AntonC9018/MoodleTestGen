@@ -88,7 +88,7 @@ public readonly partial record struct MoodleQuestionId(int Value)
 public readonly partial record struct OptionalMoodleQuestionId;
 
 /// <summary>The course module id of an activity (<c>mod/quiz/view.php?id=</c>).</summary>
-[Wrapper]
+[Wrapper(OptionalType = typeof(OptionalMoodleCourseModuleId))]
 public readonly partial record struct MoodleCourseModuleId(int Value)
 {
     public int Value { get; } = Validate(Value);
@@ -103,6 +103,68 @@ public readonly partial record struct MoodleCourseModuleId(int Value)
                 message: "Moodle course module ids are positive.");
         }
         return value;
+    }
+}
+
+public readonly partial record struct OptionalMoodleCourseModuleId;
+
+/// <summary>Whether a Question Bank lives in the course context (Moodle 4.1–4.5) or a shared <c>mod_qbank</c> module (Moodle 5.0+).</summary>
+public enum QuestionBankLocationKind
+{
+    Course,
+    Module,
+}
+
+/// <summary>
+/// Identifies a Question Bank and its Moodle context: either the course bank (<c>courseid</c>,
+/// Moodle 4.1–4.5) or a shared <c>mod_qbank</c> activity (<c>cmid</c>, Moodle 5.0+).
+/// </summary>
+public readonly record struct QuestionBankLocation
+{
+    private readonly int _id;
+
+    private QuestionBankLocation(QuestionBankLocationKind kind, int id, MoodleContextId context)
+    {
+        Kind = kind;
+        _id = id;
+        Context = context;
+    }
+
+    public QuestionBankLocationKind Kind { get; }
+    public MoodleContextId Context { get; }
+
+    public MoodleCourseId CourseId
+    {
+        get
+        {
+            if (Kind != QuestionBankLocationKind.Course)
+            {
+                throw new InvalidOperationException("This question bank location refers to a module bank, not a course bank.");
+            }
+            return new MoodleCourseId(_id);
+        }
+    }
+
+    public MoodleCourseModuleId ModuleId
+    {
+        get
+        {
+            if (Kind != QuestionBankLocationKind.Module)
+            {
+                throw new InvalidOperationException("This question bank location refers to a course bank, not a module bank.");
+            }
+            return new MoodleCourseModuleId(_id);
+        }
+    }
+
+    public static QuestionBankLocation ForCourse(MoodleCourseId courseId, MoodleContextId contextId)
+    {
+        return new(kind: QuestionBankLocationKind.Course, id: courseId.Value, context: contextId);
+    }
+
+    public static QuestionBankLocation ForModule(MoodleCourseModuleId moduleId, MoodleContextId contextId)
+    {
+        return new(kind: QuestionBankLocationKind.Module, id: moduleId.Value, context: contextId);
     }
 }
 
@@ -308,4 +370,13 @@ internal static partial class CourseSectionNames
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespaceRunPattern();
+}
+
+internal static class QuestionBankNames
+{
+    /// <summary>Trims and collapses runs of whitespace to a single space.</summary>
+    public static string Normalize(string value) => CourseSectionNames.Normalize(value);
+
+    /// <summary>Shared Question Bank names match case-insensitively after whitespace normalization.</summary>
+    public static bool Equal(string first, string second) => CourseSectionNames.Equal(first: first, second: second);
 }

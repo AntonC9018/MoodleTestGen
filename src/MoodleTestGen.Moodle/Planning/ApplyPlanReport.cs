@@ -35,11 +35,38 @@ public static class ApplyPlanReport
         var status = plan.IsReady ? "ready" : "blocked";
         writer.WriteLine(
             $"Moodle apply plan for quiz '{request.Quiz.Name}' ({request.Language}) in course {request.CourseId.Value}: {status}");
+        WriteQuestionBank(plan, writer);
         WriteConflicts(plan, writer);
         WriteBlockers(plan, writer);
         WriteCategories(plan, writer);
         WriteQuestions(plan, writer);
         WriteQuiz(plan, writer);
+    }
+
+    private static void WriteQuestionBank(ApplyPlan plan, TextWriter writer)
+    {
+        if (plan.Snapshot.QuestionBankMode == QuestionBankMode.SharedModule)
+        {
+            if (plan.QuestionBank.HasValue)
+            {
+                var bank = plan.QuestionBank.ValueOrThrow;
+                var bankStatus = bank.WillCreate
+                    ? "will create"
+                    : string.Create(CultureInfo.InvariantCulture, $"existing cmid {bank.ExistingId.ValueOrThrow.Value}");
+                writer.WriteLine($"Question bank: '{bank.Name}' ({bankStatus})");
+            }
+            else
+            {
+                var targetName = ApplyPlanner.TargetQuestionBankName(plan.Request);
+                writer.WriteLine($"Question bank: unresolved ('{targetName}')");
+            }
+            return;
+        }
+        if (plan.Request.QuestionBankName is not null)
+        {
+            writer.WriteLine(
+                $"Note: Question bank '{plan.Request.QuestionBankName}' is ignored because this Moodle site uses the course Question Bank.");
+        }
     }
 
     private static void WriteConflicts(ApplyPlan plan, TextWriter writer)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stops and removes the containers and volumes started by up.sh.
-# Usage: build/moodle-docker/down.sh [4.5|4.1]
+# Usage: build/moodle-docker/down.sh [5.0|4.5|4.1]
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 select_version "${1:-4.5}"

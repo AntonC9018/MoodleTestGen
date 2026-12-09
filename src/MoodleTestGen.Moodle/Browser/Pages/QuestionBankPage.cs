@@ -6,9 +6,9 @@ namespace MoodleTestGen.Moodle.Browser.Pages;
 /// <summary>Lists the questions of one category, including hidden ones, on a single page.</summary>
 internal sealed class QuestionBankPage(MoodleBrowserSession session)
 {
-    public async Task<IReadOnlyList<ExistingQuestion>> ReadAsync(MoodleCourseId course, MoodleCategoryRef category)
+    public async Task<IReadOnlyList<ExistingQuestion>> ReadAsync(QuestionBankLocation location, MoodleCategoryRef category)
     {
-        var url = MoodleUrls.QuestionBank(course, category);
+        var url = MoodleUrls.QuestionBank(location, category);
         await session.GotoAsync(relativeUrl: url, expectedPageId: MoodleSelectors.PageIds.QuestionBank);
         if (await session.Page.Locator(Selectors.Pagination).CountAsync() > 0)
         {

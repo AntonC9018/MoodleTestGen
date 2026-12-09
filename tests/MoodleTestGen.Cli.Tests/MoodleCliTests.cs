@@ -357,7 +357,8 @@ public sealed class MoodleCliTests
             Course: course,
             Categories: [],
             Questions: [],
-            Quizzes: []);
+            Quizzes: [],
+            Sections: []);
         var plans = quiz.Languages
             .Select(language =>
             {
@@ -403,7 +404,8 @@ public sealed class MoodleCliTests
             Course: course,
             Categories: [],
             Questions: [],
-            Quizzes: []);
+            Quizzes: [],
+            Sections: []);
         var plans = quiz.Languages
             .Select(language =>
             {

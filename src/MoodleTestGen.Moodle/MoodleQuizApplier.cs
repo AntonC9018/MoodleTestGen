@@ -21,8 +21,12 @@ public sealed record MoodleApplyResult(
 /// </summary>
 public sealed class MoodleQuizApplier : IAsyncDisposable
 {
+    private readonly record struct CreatedBankKey(MoodleCourseId CourseId, string NormalizedName);
+    private readonly record struct ResolvedQuestionBank(QuestionBankLocation Location, bool Created);
+
     private readonly MoodleBrowserSession _session;
     private readonly SemaphoreSlim _operationGate = new(initialCount: 1, maxCount: 1);
+    private readonly Dictionary<CreatedBankKey, QuestionBankLocation> _createdBanks = new();
     private bool _moodleMayBeChanged;
     private bool _disposed;
 
@@ -119,8 +123,9 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         {
             await VerifyPlannedSectionLiveAsync(request.CourseId, plannedSection, cancellationToken);
         }
-        var resolved = await ImportAndResolveAsync(plan, cancellationToken);
-        if (plannedSection.Id.HasValue && plan.ImportCount > 0)
+        var resolvedBank = await ResolveOrCreateQuestionBankAsync(plan, cancellationToken);
+        var resolved = await ImportAndResolveAsync(plan, resolvedBank.Location, cancellationToken);
+        if (plannedSection.Id.HasValue && (plan.ImportCount > 0 || resolvedBank.Created))
         {
             await VerifyPlannedSectionLiveAsync(request.CourseId, plannedSection, cancellationToken);
         }
@@ -135,7 +140,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         var quizId = createdQuiz.Id;
         await RunStepAsync(
             MoodleApplyStep.AddQuestions,
-            () => AddQuestionsAsync(plan, quizId, resolved, cancellationToken),
+            () => AddQuestionsAsync(plan, quizId, resolvedBank.Location, resolved, cancellationToken),
             cancellationToken);
         await RunStepAsync(
             MoodleApplyStep.ConfigureQuiz,
@@ -239,7 +244,113 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         }
     }
 
-    private async Task<ResolvedIds> ImportAndResolveAsync(ApplyPlan plan, CancellationToken cancellationToken)
+    private async Task<ResolvedQuestionBank> ResolveOrCreateQuestionBankAsync(
+        ApplyPlan plan,
+        CancellationToken cancellationToken)
+    {
+        var request = plan.Request;
+        if (plan.Snapshot.QuestionBankMode == QuestionBankMode.Course)
+        {
+            var courseLocation = QuestionBankLocation.ForCourse(
+                courseId: request.CourseId,
+                contextId: plan.Snapshot.Course.Context);
+            return new ResolvedQuestionBank(Location: courseLocation, Created: false);
+        }
+
+        Debug.Assert(plan.QuestionBank.HasValue, "A ready SharedModule ApplyPlan must have a planned Question Bank.");
+        var plannedBank = plan.QuestionBank.ValueOrThrow;
+        var banksPage = new QuestionBanksPage(_session);
+        var categoryPage = new QuestionCategoryPage(_session);
+
+        if (!plannedBank.WillCreate)
+        {
+            var existingId = plannedBank.ExistingId.ValueOrThrow;
+            var existingLocation = await RunStepAsync(
+                MoodleApplyStep.ReadQuestionBanks,
+                async () =>
+                {
+                    var current = await banksPage.ReadAsync(request.CourseId, cancellationToken);
+                    if (!current.Banks.Any(bank => bank.Id == existingId))
+                    {
+                        var detail = string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Planned Question Bank '{plannedBank.Name}' (cmid {existingId.Value}) no longer exists in the course.");
+                        throw new MoodleAutomationException(MoodleProblem.QuestionBankChanged, detail: detail);
+                    }
+                    return await categoryPage.ReadModuleContextAsync(request.CourseId, existingId, cancellationToken);
+                },
+                cancellationToken);
+            return new ResolvedQuestionBank(Location: existingLocation, Created: false);
+        }
+
+        var cacheKey = CreateBankKey(courseId: request.CourseId, name: plannedBank.Name);
+        if (_createdBanks.TryGetValue(cacheKey, out var cachedLocation))
+        {
+            return new ResolvedQuestionBank(Location: cachedLocation, Created: false);
+        }
+
+        await RunStepAsync(
+            MoodleApplyStep.ReadQuestionBanks,
+            async () =>
+            {
+                var current = await banksPage.ReadAsync(request.CourseId, cancellationToken);
+                var existing = current.Banks
+                    .Where(bank => QuestionBankNames.Equal(first: bank.Name, second: plannedBank.Name))
+                    .ToArray();
+                if (existing.Length > 0)
+                {
+                    var detail = string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Question Bank '{plannedBank.Name}' appeared after preflight (cmid {existing[0].Id.Value}).");
+                    throw new MoodleAutomationException(MoodleProblem.QuestionBankChanged, detail: detail);
+                }
+            },
+            cancellationToken);
+
+        await RunStepAsync(
+            MoodleApplyStep.CreateQuestionBank,
+            () => banksPage.CreateAsync(request.CourseId, plannedBank.Name, cancellationToken),
+            cancellationToken);
+
+        var createdLocation = await RunStepAsync(
+            MoodleApplyStep.ReadQuestionBanks,
+            async () =>
+            {
+                var updated = await banksPage.ReadAsync(request.CourseId, cancellationToken);
+                var matches = updated.Banks
+                    .Where(bank => QuestionBankNames.Equal(first: bank.Name, second: plannedBank.Name))
+                    .ToArray();
+                if (matches.Length == 0)
+                {
+                    throw new MoodleAutomationException(MoodleProblem.QuestionBankNotFound, detail: plannedBank.Name);
+                }
+                if (matches.Length > 1)
+                {
+                    var matchingIds = string.Join(
+                        separator: ", ",
+                        values: matches.Select(bank => string.Create(CultureInfo.InvariantCulture, $"cmid {bank.Id.Value}")));
+                    var detail = $"'{plannedBank.Name}' ({matchingIds})";
+                    throw new MoodleAutomationException(MoodleProblem.AmbiguousQuestionBank, detail: detail);
+                }
+                return await categoryPage.ReadModuleContextAsync(request.CourseId, matches[0].Id, cancellationToken);
+            },
+            cancellationToken);
+
+        _createdBanks[cacheKey] = createdLocation;
+        return new ResolvedQuestionBank(Location: createdLocation, Created: true);
+    }
+
+    private static CreatedBankKey CreateBankKey(MoodleCourseId courseId, string name)
+    {
+        var normalized = QuestionBankNames.Normalize(name)
+            .ToLowerInvariant();
+        return new CreatedBankKey(CourseId: courseId, NormalizedName: normalized);
+    }
+
+    private async Task<ResolvedIds> ImportAndResolveAsync(
+        ApplyPlan plan,
+        QuestionBankLocation bankLocation,
+        CancellationToken cancellationToken)
     {
         if (plan.ImportCount == 0)
         {
@@ -250,11 +361,11 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         }
         await RunStepAsync(
             MoodleApplyStep.ImportQuestions,
-            () => ImportAsync(plan, cancellationToken),
+            () => ImportAsync(plan, bankLocation, cancellationToken),
             cancellationToken);
         return await RunStepAsync(
             MoodleApplyStep.VerifyImport,
-            () => VerifyImportAsync(plan, cancellationToken),
+            () => VerifyImportAsync(plan, bankLocation, cancellationToken),
             cancellationToken);
     }
 
@@ -263,15 +374,62 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var categoryPage = new QuestionCategoryPage(_session);
-        var categories = await RunStepAsync(
+        var probe = await RunStepAsync(
             MoodleApplyStep.ReadCategories,
-            () => categoryPage.ReadAsync(request.CourseId),
+            () => categoryPage.ProbeCourseOrQuestionBanksAsync(request.CourseId, cancellationToken),
             cancellationToken);
         var targets = ApplyPlanner.Targets(request);
-        var questions = await RunStepAsync(
-            MoodleApplyStep.ReadQuestions,
-            () => ReadTargetQuestionsAsync(categories, targets, cancellationToken),
-            cancellationToken);
+
+        MoodleCourse course;
+        IReadOnlyList<ExistingCategory> categories;
+        IReadOnlyList<ExistingQuestion> questions;
+        IReadOnlyList<ExistingQuestionBank> sharedBanks;
+        OptionalMoodleCourseModuleId inspectedQuestionBank;
+
+        if (probe.Mode == QuestionBankMode.Course)
+        {
+            Debug.Assert(probe.CourseCategories is not null, "Course mode probe must include CourseCategories.");
+            course = probe.CourseCategories.Course;
+            categories = probe.CourseCategories.Categories;
+            sharedBanks = [];
+            inspectedQuestionBank = OptionalMoodleCourseModuleId.Null;
+            var bankLocation = QuestionBankLocation.ForCourse(courseId: course.Id, contextId: course.Context);
+            questions = await RunStepAsync(
+                MoodleApplyStep.ReadQuestions,
+                () => ReadTargetQuestionsAsync(bankLocation, categories, targets, cancellationToken),
+                cancellationToken);
+        }
+        else
+        {
+            Debug.Assert(probe.SharedBanks is not null, "SharedModule mode probe must include SharedBanks.");
+            course = probe.SharedBanks.Course;
+            sharedBanks = probe.SharedBanks.Banks;
+            var targetBankName = ApplyPlanner.TargetQuestionBankName(request);
+            var matches = sharedBanks
+                .Where(bank => QuestionBankNames.Equal(first: bank.Name, second: targetBankName))
+                .ToArray();
+            if (matches.Length == 1)
+            {
+                var matchedId = matches[0].Id;
+                inspectedQuestionBank = matchedId;
+                var moduleCategories = await RunStepAsync(
+                    MoodleApplyStep.ReadCategories,
+                    () => categoryPage.ReadModuleAsync(request.CourseId, matchedId, cancellationToken),
+                    cancellationToken);
+                categories = moduleCategories.Categories;
+                questions = await RunStepAsync(
+                    MoodleApplyStep.ReadQuestions,
+                    () => ReadTargetQuestionsAsync(moduleCategories.Location, categories, targets, cancellationToken),
+                    cancellationToken);
+            }
+            else
+            {
+                inspectedQuestionBank = OptionalMoodleCourseModuleId.Null;
+                categories = [];
+                questions = [];
+            }
+        }
+
         var quizzes = await RunStepAsync(
             MoodleApplyStep.ReadQuizzes,
             () => ReadQuizzesAsync(request.CourseId, targets.QuizTitle, cancellationToken),
@@ -281,25 +439,31 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             () => new CoursePage(_session).ReadSectionsAsync(request.CourseId, cancellationToken),
             cancellationToken);
         return new PreflightSnapshot(
-            Course: categories.Course,
-            Categories: categories.Categories,
+            Course: course,
+            Categories: categories,
             Questions: questions,
             Quizzes: quizzes,
-            Sections: sections);
+            Sections: sections)
+        {
+            QuestionBankMode = probe.Mode,
+            QuestionBanks = sharedBanks,
+            InspectedQuestionBank = inspectedQuestionBank,
+        };
     }
 
     /// <summary>Only categories that the apply targets are read; questions elsewhere cannot conflict.</summary>
     private async Task<IReadOnlyList<ExistingQuestion>> ReadTargetQuestionsAsync(
-        CourseCategories categories,
+        QuestionBankLocation bankLocation,
+        IReadOnlyList<ExistingCategory> categories,
         ApplyTargets targets,
         CancellationToken cancellationToken)
     {
         var bank = new QuestionBankPage(_session);
         var result = new List<ExistingQuestion>();
-        foreach (var category in categories.Categories.Where(category => targets.Contains(category.Path)))
+        foreach (var category in categories.Where(category => targets.Contains(category.Path)))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var questions = await bank.ReadAsync(categories.Course.Id, category.Ref);
+            var questions = await bank.ReadAsync(bankLocation, category.Ref);
             result.AddRange(questions);
         }
         return result;
@@ -311,24 +475,27 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         string title,
         CancellationToken cancellationToken)
     {
-        var listed = await new QuizIndexPage(_session).ReadAsync(course);
+        var listed = await new QuizIndexPage(_session).ReadAsync(course, cancellationToken);
         var editPage = new QuizEditPage(_session);
         var result = new List<ExistingQuiz>();
-        foreach (var (id, quizTitle) in listed)
+        foreach (var listedQuiz in listed)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var editability = QuizEditability.NotInspected;
-            if (ApplyPlanner.TitlesEqual(first: quizTitle, second: title))
+            if (ApplyPlanner.TitlesEqual(first: listedQuiz.Title, second: title))
             {
-                var locked = await editPage.IsLockedByAttemptsAsync(id);
+                var locked = await editPage.IsLockedByAttemptsAsync(listedQuiz.Id);
                 editability = locked ? QuizEditability.LockedByAttempts : QuizEditability.Editable;
             }
-            result.Add(new ExistingQuiz(Id: id, Title: quizTitle, Editability: editability));
+            result.Add(new ExistingQuiz(Id: listedQuiz.Id, Title: listedQuiz.Title, Editability: editability));
         }
         return result;
     }
 
-    private async Task ImportAsync(ApplyPlan plan, CancellationToken cancellationToken)
+    private async Task ImportAsync(
+        ApplyPlan plan,
+        QuestionBankLocation bankLocation,
+        CancellationToken cancellationToken)
     {
         var language = plan.Request.Language;
         var xml = plan.CreateImportQuiz().ToMoodleXml(language);
@@ -339,7 +506,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             var path = Path.Combine(path1: directory.FullName, path2: fileName);
             await File.WriteAllTextAsync(path: path, contents: xml, cancellationToken: cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            await new QuestionImportPage(_session).ImportAsync(plan.Request.CourseId, path, cancellationToken);
+            await new QuestionImportPage(_session).ImportAsync(bankLocation, path, cancellationToken);
         }
         finally
         {
@@ -368,12 +535,17 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
     /// Re-reads the bank and maps every imported question by idnumber. A missing idnumber means
     /// Moodle created a category elsewhere or stripped a duplicate idnumber.
     /// </summary>
-    private async Task<ResolvedIds> VerifyImportAsync(ApplyPlan plan, CancellationToken cancellationToken)
+    private async Task<ResolvedIds> VerifyImportAsync(
+        ApplyPlan plan,
+        QuestionBankLocation bankLocation,
+        CancellationToken cancellationToken)
     {
-        var course = plan.Request.CourseId;
-        var categories = await new QuestionCategoryPage(_session).ReadAsync(course);
+        var categories = await new QuestionCategoryPage(_session).ReadAsync(
+            courseId: plan.Request.CourseId,
+            location: bankLocation,
+            cancellationToken: cancellationToken);
         var neededCategories = plan.QuestionCategories();
-        var categoryRefs = ResolveTargetCategories(categories.Categories, neededCategories);
+        var categoryRefs = ResolveTargetCategories(categories, neededCategories);
         var bank = new QuestionBankPage(_session);
         var importedIds = new Dictionary<string, MoodleQuestionId>(StringComparer.Ordinal);
         var importedCategories = plan.Questions
@@ -384,7 +556,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             var categoryRef = categoryRefs[path];
-            var questions = await bank.ReadAsync(course, categoryRef);
+            var questions = await bank.ReadAsync(bankLocation, categoryRef);
             foreach (var question in questions.Where(question => question.IdNumber.HasValue))
             {
                 importedIds[question.IdNumber.Value.Value] = question.Id;
@@ -441,6 +613,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
     private async Task AddQuestionsAsync(
         ApplyPlan plan,
         MoodleCourseModuleId quiz,
+        QuestionBankLocation bankLocation,
         ResolvedIds resolved,
         CancellationToken cancellationToken)
     {
@@ -452,7 +625,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             var categoryRef = resolved.Categories[category.Value];
             if (randomCount.HasValue)
             {
-                await editPage.AddRandomAsync(quiz, categoryRef, randomCount.ValueOrThrow, cancellationToken);
+                await editPage.AddRandomAsync(quiz, bankLocation, categoryRef, randomCount.ValueOrThrow, cancellationToken);
                 continue;
             }
             var questionIds = plan.Questions
@@ -460,7 +633,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
                 .Where(question => CategoryPaths.Equal(first: question.Category.Value, second: category.Value))
                 .Select(question => question.Id)
                 .ToArray();
-            await editPage.AddFromBankAsync(quiz, categoryRef, questionIds, cancellationToken);
+            await editPage.AddFromBankAsync(quiz, bankLocation, categoryRef, questionIds, cancellationToken);
         }
     }
 
