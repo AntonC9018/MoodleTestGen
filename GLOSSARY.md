@@ -4,6 +4,10 @@
 - **Question Set**: a named group of questions within a Quiz. Questions outside a named set belong
   to the default set.
 - **Moodle XML**: a language-specific XML export of questions for import into Moodle.
+- **Question Bank**: the container where Moodle stores Question Bank Categories and questions.
+  On Moodle 4.1–4.5 each course has a single course Question Bank; on Moodle 5.0+, courses can hold
+  named shared Question Banks (`mod_qbank` activities) separate from each Moodle Quiz's own private
+  question bank.
 - **Question Bank Category**: a Moodle category that contains imported questions. A category path
   selector maps each Question Set to a category path.
 - **Moodle Quiz**: a live Moodle activity that can use questions from Question Bank Categories.

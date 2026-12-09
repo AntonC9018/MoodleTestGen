@@ -53,21 +53,37 @@ available on `PATH` for DOCX rendering.
 ## Apply to Moodle
 
 `moodle apply` imports a quiz's questions into a Moodle course and creates a new Moodle Quiz,
-driving Chromium through Playwright (Moodle 4.1 to 4.5):
+driving Chromium through Playwright (Moodle 4.1 to 5.0):
 
 ```sh
 dotnet run -- moodle apply arithmetic --course 2 --language en --dry-run
 dotnet run -- moodle apply arithmetic --course 2 --language en
 ```
 
-A read-only preflight runs first and prints the Apply Plan. Choose the target course section with
-`--section <number>` (0-based, default `0`), `--section-id <id>`, or `--section-name <text>`
-(case-insensitive with normalized whitespace). Existing categories, duplicate questions and quizzes
-with the same title are conflicts that block the apply until resolved with `--on-existing-category`,
-`--on-duplicate-questions` or `--on-existing-quiz`. `--dry-run` stops after the plan. If a step
-fails after the browser session opens, the command stops, writes a Diagnostics Bundle to
-`.moodle-artifacts/` and asks you to re-run (if Chromium fails to start, no diagnostics bundle is
-created); it never retries a change automatically.
+Configure Moodle settings app-wide with `app.ConfigureMoodle(...)` or per quiz by chaining
+`.ConfigureMoodle(...)` and `.ConfigurePrint(...)` on `app.AddQuiz(...)`:
+
+```csharp
+app.AddQuiz("arithmetic", ConfigureArithmetic)
+    .ConfigureMoodle(m =>
+    {
+        m.CourseId = 2;
+        m.Section = MoodleSectionSelector.ByName("Exams");
+        m.TitleFunc = (_, lang) => $"Arithmetic {DateTime.Now.Year} ({lang.ToString().ToUpperInvariant()})";
+    })
+    .ConfigurePrint(p => p.Duration = TimeSpan.FromMinutes(45));
+```
+
+A read-only preflight runs first and prints the Apply Plan. On Moodle 5.0+, `moodle apply`
+auto-detects shared `mod_qbank` Question Banks and creates or reuses a bank named after the
+requested quiz title (override with `--question-bank` or `Moodle:QuestionBank`). Choose the target
+course section with `--section <number>` (0-based, default `0`), `--section-id <id>`, or
+`--section-name <text>` (case-insensitive with normalized whitespace). Existing categories,
+duplicate questions and quizzes with the same title are conflicts that block the apply until
+resolved with `--on-existing-category`, `--on-duplicate-questions` or `--on-existing-quiz`.
+`--dry-run` stops after the plan. If a step fails after the browser session opens, the command
+stops, writes a Diagnostics Bundle to `.moodle-artifacts/` and asks you to re-run (if Chromium fails
+to start, no diagnostics bundle is created); it never retries a change automatically.
 
 Configure `Moodle:BaseUrl`, `Moodle:Username` and `Moodle:CourseId`. Supply the password through
 user secrets or `MOODLETESTGEN__Moodle__Password`, never on the command line, or sign in by hand
@@ -76,8 +92,10 @@ location) and reused. On NixOS, set `Moodle:BrowserExecutablePath` to a system C
 See `samples/MoodleTestGen.Sample/README.md` for every option and
 `build/moodle-docker/README.md` for the local test sites.
 
-Runtime settings load from `appsettings.json`, `appsettings.Local.json`, user secrets, environment
-variables prefixed with `MOODLETESTGEN__`, and command-line flags.
+Runtime settings load from `appsettings.json` and `appsettings.Local.json` (discovered in
+`AppContext.BaseDirectory`, layered with the current working directory on top), user secrets,
+environment variables prefixed with `MOODLETESTGEN__`, C# `ConfigureMoodle` / `ConfigurePrint`
+callbacks, and explicit command-line flags.
 
 ## CI and releasing
 

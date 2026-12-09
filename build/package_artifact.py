@@ -507,7 +507,8 @@ try
         Course: new MoodleCourse(courseId, new MoodleContextId(10)),
         Categories: [],
         Questions: [],
-        Quizzes: []);
+        Quizzes: [],
+        Sections: []);
     var plan = ApplyPlanner.Plan(request, snapshot);
     var report = ApplyPlanReport.Render(plan);
     if (!plan.IsReady || plan.ImportCount != 2 || plan.ReuseCount != 0 || !report.Contains("smoke-quiz", StringComparison.Ordinal))
@@ -522,7 +523,11 @@ try
             args: cliArgs,
             driverAssembly: typeof(Program).Assembly,
             contentRoot: workDir);
-        app.AddQuiz("smoke", ConfigureSmokeQuiz);
+        app.AddQuiz("smoke", ConfigureSmokeQuiz)
+            .ConfigureMoodle(m =>
+            {
+                m.CourseId = 2;
+            });
         return await app.RunAsync();
     }
 
