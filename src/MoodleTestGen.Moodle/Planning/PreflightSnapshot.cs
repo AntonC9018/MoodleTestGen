@@ -40,8 +40,10 @@ public sealed record MoodleCourse(MoodleCourseId Id, MoodleContextId Context);
 public sealed record ExistingSection(MoodleCourseSection Number, MoodleSectionId Id, string Name);
 
 /// <summary>
-/// A Question Bank Category in the course context. <see cref="Path"/> is relative to the course's
-/// hidden "top" category, matching <see cref="FullCategoryPath"/> in Moodle XML.
+/// A Question Bank Category in the active Question Bank context (the course context under
+/// <see cref="QuestionBankMode.Course"/> or the inspected shared <c>mod_qbank</c> module context
+/// under <see cref="QuestionBankMode.SharedModule"/>). <see cref="Path"/> is relative to that
+/// bank's hidden "top" category, matching <see cref="FullCategoryPath"/> in Moodle XML.
 /// </summary>
 public sealed record ExistingCategory(MoodleCategoryRef Ref, FullCategoryPath Path);
 

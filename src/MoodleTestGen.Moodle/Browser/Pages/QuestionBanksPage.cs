@@ -15,7 +15,7 @@ internal sealed record CourseQuestionBanks(
 internal sealed class QuestionBanksPage(MoodleBrowserSession session)
 {
     /// <summary>Matches Moodle's <c>core_question\local\bank\question_bank_helper::BANK_NAME_MAX_LENGTH</c>.</summary>
-    internal const int MaxBankNameLength = 255;
+    internal const int MaxBankNameLength = QuestionBankNames.MaxLength;
 
     public async Task<CourseQuestionBanks> ReadAsync(
         MoodleCourseId courseId,

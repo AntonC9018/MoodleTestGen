@@ -122,21 +122,31 @@ public enum QuestionBankLocationKind
 public readonly record struct QuestionBankLocation
 {
     private readonly int _id;
+    private readonly MoodleContextId _context;
 
     private QuestionBankLocation(QuestionBankLocationKind kind, int id, MoodleContextId context)
     {
         Kind = kind;
         _id = id;
-        Context = context;
+        _context = context;
     }
 
     public QuestionBankLocationKind Kind { get; }
-    public MoodleContextId Context { get; }
+
+    public MoodleContextId Context
+    {
+        get
+        {
+            ThrowIfUninitialized();
+            return _context;
+        }
+    }
 
     public MoodleCourseId CourseId
     {
         get
         {
+            ThrowIfUninitialized();
             if (Kind != QuestionBankLocationKind.Course)
             {
                 throw new InvalidOperationException("This question bank location refers to a module bank, not a course bank.");
@@ -149,6 +159,7 @@ public readonly record struct QuestionBankLocation
     {
         get
         {
+            ThrowIfUninitialized();
             if (Kind != QuestionBankLocationKind.Module)
             {
                 throw new InvalidOperationException("This question bank location refers to a course bank, not a module bank.");
@@ -165,6 +176,15 @@ public readonly record struct QuestionBankLocation
     public static QuestionBankLocation ForModule(MoodleCourseModuleId moduleId, MoodleContextId contextId)
     {
         return new(kind: QuestionBankLocationKind.Module, id: moduleId.Value, context: contextId);
+    }
+
+    private void ThrowIfUninitialized()
+    {
+        if (_id == 0)
+        {
+            throw new InvalidOperationException(
+                "QuestionBankLocation is uninitialized. Construct it via ForCourse or ForModule.");
+        }
     }
 }
 
@@ -374,6 +394,9 @@ internal static partial class CourseSectionNames
 
 internal static class QuestionBankNames
 {
+    /// <summary>Matches Moodle's <c>core_question\local\bank\question_bank_helper::BANK_NAME_MAX_LENGTH</c>.</summary>
+    public const int MaxLength = 255;
+
     public static StringComparer Comparer => StringComparer.OrdinalIgnoreCase;
 
     /// <summary>Trims and collapses runs of whitespace to a single space.</summary>

@@ -120,6 +120,14 @@ public static class ApplyPlanner
             .ToArray();
         if (matches.Length == 0)
         {
+            if (targetName.Length > QuestionBankNames.MaxLength)
+            {
+                var lengthMessage = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Target shared Question Bank name exceeds Moodle's {QuestionBankNames.MaxLength}-character limit ({targetName.Length} characters). Specify a shorter name with --question-bank or QuestionBank.");
+                blockers.Add(new ApplyBlocker(Kind: ApplyBlockerKind.InvalidSettings, Message: lengthMessage));
+                return OptionalPlannedQuestionBank.Null;
+            }
             return new PlannedQuestionBank(Name: targetName, ExistingId: OptionalMoodleCourseModuleId.Null);
         }
         if (matches.Length == 1)
@@ -155,17 +163,19 @@ public static class ApplyPlanner
         foreach (var plan in plans)
         {
             var language = plan.Request.Language;
-            var bankScope = BankScopeFor(plan);
+            var bankScopes = BankScopesFor(plan);
             var importCategories = plan.Questions
                 .Where(question => question.IsImported)
                 .Select(question => question.Category.Value)
                 .Distinct(CategoryPaths.Comparer);
             foreach (var category in importCategories)
             {
-                var scopeKey = new BankCategoryKey(
-                    BankScope: bankScope,
-                    Category: category);
-                if (importCategoryOwners.TryGetValue(scopeKey, out var firstLanguage))
+                var hasExistingOwner = TryFindCategoryOwner(
+                    owners: importCategoryOwners,
+                    bankScopes: bankScopes,
+                    category: category,
+                    firstLanguage: out var firstLanguage);
+                if (hasExistingOwner)
                 {
                     const string hint =
                         "Ensure CategoryPathSelector incorporates the base category, or apply one language at a time with --language.";
@@ -173,10 +183,11 @@ public static class ApplyPlanner
                     var message = $"Languages '{firstLanguage}' and '{language}' both import questions into category '{category}'{bankSuffix}. {hint}";
                     collisions.Add(message);
                 }
-                else
-                {
-                    importCategoryOwners[scopeKey] = language;
-                }
+                RegisterCategoryOwner(
+                    owners: importCategoryOwners,
+                    bankScopes: bankScopes,
+                    category: category,
+                    language: language);
             }
 
             var normalizedTitle = plan.QuizTitle.Trim();
@@ -204,15 +215,13 @@ public static class ApplyPlanner
                 {
                     continue;
                 }
-                var scopeKey = new BankCategoryKey(
-                    BankScope: bankScope,
-                    Category: category);
-                if (!categoryIdOwners.TryGetValue(scopeKey, out var idOwners))
-                {
-                    idOwners = new Dictionary<string, Language>(StringComparer.OrdinalIgnoreCase);
-                    categoryIdOwners[scopeKey] = idOwners;
-                }
-                if (idOwners.TryGetValue(idNumber, out var firstIdLanguage))
+                var hasExistingIdOwner = TryFindQuestionIdOwner(
+                    categoryIdOwners: categoryIdOwners,
+                    bankScopes: bankScopes,
+                    category: category,
+                    idNumber: idNumber,
+                    firstLanguage: out var firstIdLanguage);
+                if (hasExistingIdOwner)
                 {
                     var key = new LanguageCategoryKey(FirstLanguage: firstIdLanguage, Category: category);
                     if (!duplicateIdsByTarget.TryGetValue(key, out var ids))
@@ -222,10 +231,12 @@ public static class ApplyPlanner
                     }
                     ids.Add(idNumber);
                 }
-                else
-                {
-                    idOwners[idNumber] = language;
-                }
+                RegisterQuestionIdOwner(
+                    categoryIdOwners: categoryIdOwners,
+                    bankScopes: bankScopes,
+                    category: category,
+                    idNumber: idNumber,
+                    language: language);
             }
             foreach (var (targetKey, ids) in duplicateIdsByTarget)
             {
@@ -352,32 +363,106 @@ public static class ApplyPlanner
         }
     }
 
-    private static BankScope BankScopeFor(ApplyPlan plan)
+    private static bool TryFindCategoryOwner(
+        Dictionary<BankCategoryKey, Language> owners,
+        IReadOnlyList<BankScope> bankScopes,
+        string category,
+        out Language firstLanguage)
+    {
+        foreach (var bankScope in bankScopes)
+        {
+            var scopeKey = new BankCategoryKey(BankScope: bankScope, Category: category);
+            if (owners.TryGetValue(scopeKey, out firstLanguage))
+            {
+                return true;
+            }
+        }
+        firstLanguage = default;
+        return false;
+    }
+
+    private static void RegisterCategoryOwner(
+        Dictionary<BankCategoryKey, Language> owners,
+        IReadOnlyList<BankScope> bankScopes,
+        string category,
+        Language language)
+    {
+        foreach (var bankScope in bankScopes)
+        {
+            var scopeKey = new BankCategoryKey(BankScope: bankScope, Category: category);
+            owners.TryAdd(scopeKey, language);
+        }
+    }
+
+    private static bool TryFindQuestionIdOwner(
+        Dictionary<BankCategoryKey, Dictionary<string, Language>> categoryIdOwners,
+        IReadOnlyList<BankScope> bankScopes,
+        string category,
+        string idNumber,
+        out Language firstLanguage)
+    {
+        foreach (var bankScope in bankScopes)
+        {
+            var scopeKey = new BankCategoryKey(BankScope: bankScope, Category: category);
+            if (categoryIdOwners.TryGetValue(scopeKey, out var idOwners)
+                && idOwners.TryGetValue(idNumber, out firstLanguage))
+            {
+                return true;
+            }
+        }
+        firstLanguage = default;
+        return false;
+    }
+
+    private static void RegisterQuestionIdOwner(
+        Dictionary<BankCategoryKey, Dictionary<string, Language>> categoryIdOwners,
+        IReadOnlyList<BankScope> bankScopes,
+        string category,
+        string idNumber,
+        Language language)
+    {
+        foreach (var bankScope in bankScopes)
+        {
+            var scopeKey = new BankCategoryKey(BankScope: bankScope, Category: category);
+            if (!categoryIdOwners.TryGetValue(scopeKey, out var idOwners))
+            {
+                idOwners = new Dictionary<string, Language>(StringComparer.OrdinalIgnoreCase);
+                categoryIdOwners[scopeKey] = idOwners;
+            }
+            idOwners.TryAdd(idNumber, language);
+        }
+    }
+
+    private static BankScope[] BankScopesFor(ApplyPlan plan)
     {
         if (plan.Snapshot.QuestionBankMode != QuestionBankMode.SharedModule)
         {
-            return new BankScope(
+            var courseScope = new BankScope(
                 Kind: BankScopeKind.Course,
                 CourseId: plan.Request.CourseId,
                 ModuleId: OptionalMoodleCourseModuleId.Null,
                 PlannedName: "");
-        }
-        if (plan.QuestionBank.HasValue && !plan.QuestionBank.ValueOrThrow.WillCreate)
-        {
-            return new BankScope(
-                Kind: BankScopeKind.ExistingModule,
-                CourseId: plan.Request.CourseId,
-                ModuleId: plan.QuestionBank.ValueOrThrow.ExistingId,
-                PlannedName: "");
+            return [courseScope];
         }
         var bankName = plan.QuestionBank.HasValue
             ? plan.QuestionBank.ValueOrThrow.Name
             : TargetQuestionBankName(plan.Request);
-        return new BankScope(
+        var normalizedName = QuestionBankNames.Normalize(bankName);
+        var nameScope = new BankScope(
             Kind: BankScopeKind.PlannedModule,
             CourseId: plan.Request.CourseId,
             ModuleId: OptionalMoodleCourseModuleId.Null,
-            PlannedName: QuestionBankNames.Normalize(bankName));
+            PlannedName: normalizedName);
+        if (plan.QuestionBank.HasValue && !plan.QuestionBank.ValueOrThrow.WillCreate)
+        {
+            var moduleScope = new BankScope(
+                Kind: BankScopeKind.ExistingModule,
+                CourseId: plan.Request.CourseId,
+                ModuleId: plan.QuestionBank.ValueOrThrow.ExistingId,
+                PlannedName: "");
+            return [moduleScope, nameScope];
+        }
+        return [nameScope];
     }
 
     private static string BankScopeSuffix(ApplyPlan plan)

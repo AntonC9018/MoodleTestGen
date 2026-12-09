@@ -371,14 +371,12 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
                 MoodleApplyStep.ReadQuestionBanks,
                 async () =>
                 {
-                    var current = await banksPage.ReadAsync(request.CourseId, cancellationToken);
-                    if (!current.Banks.Any(bank => bank.Id == existingId))
-                    {
-                        var detail = string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"Planned Question Bank '{plannedBank.Name}' (cmid {existingId.Value}) no longer exists in the course.");
-                        throw new MoodleAutomationException(MoodleProblem.QuestionBankChanged, detail: detail);
-                    }
+                    await VerifyBankUnchangedAsync(
+                        banksPage: banksPage,
+                        courseId: request.CourseId,
+                        expectedId: existingId,
+                        expectedName: plannedBank.Name,
+                        cancellationToken: cancellationToken);
                     return await categoryPage.ReadModuleContextAsync(request.CourseId, existingId, cancellationToken);
                 },
                 cancellationToken);
@@ -388,7 +386,28 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         var cacheKey = CreateBankKey(courseId: request.CourseId, name: plannedBank.Name);
         if (_createdBanks.TryGetValue(cacheKey, out var cachedLocation))
         {
-            return new ResolvedQuestionBank(Location: cachedLocation, Created: false);
+            var verifiedLocation = await RunStepAsync(
+                MoodleApplyStep.ReadQuestionBanks,
+                async () =>
+                {
+                    try
+                    {
+                        await VerifyBankUnchangedAsync(
+                            banksPage: banksPage,
+                            courseId: request.CourseId,
+                            expectedId: cachedLocation.ModuleId,
+                            expectedName: plannedBank.Name,
+                            cancellationToken: cancellationToken);
+                    }
+                    catch (MoodleAutomationException exception) when (exception.Problem == MoodleProblem.QuestionBankChanged)
+                    {
+                        _createdBanks.Remove(cacheKey);
+                        throw;
+                    }
+                    return cachedLocation;
+                },
+                cancellationToken);
+            return new ResolvedQuestionBank(Location: verifiedLocation, Created: false);
         }
 
         var siteBankKey = SiteBankKey.From(
@@ -489,6 +508,39 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         if (shouldDispose)
         {
             entry.Gate.Dispose();
+        }
+    }
+
+    private static async Task VerifyBankUnchangedAsync(
+        QuestionBanksPage banksPage,
+        MoodleCourseId courseId,
+        MoodleCourseModuleId expectedId,
+        string expectedName,
+        CancellationToken cancellationToken)
+    {
+        var current = await banksPage.ReadAsync(courseId, cancellationToken);
+        VerifyBankMatch(banks: current.Banks, expectedId: expectedId, expectedName: expectedName);
+    }
+
+    internal static void VerifyBankMatch(
+        IReadOnlyList<ExistingQuestionBank> banks,
+        MoodleCourseModuleId expectedId,
+        string expectedName)
+    {
+        var match = banks.FirstOrDefault(bank => bank.Id == expectedId);
+        if (match is null)
+        {
+            var missingDetail = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Planned Question Bank '{expectedName}' (cmid {expectedId.Value}) no longer exists in the course.");
+            throw new MoodleAutomationException(MoodleProblem.QuestionBankChanged, detail: missingDetail);
+        }
+        if (!QuestionBankNames.Equal(first: match.Name, second: expectedName))
+        {
+            var renamedDetail = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Planned Question Bank '{expectedName}' (cmid {expectedId.Value}) was renamed to '{match.Name}'.");
+            throw new MoodleAutomationException(MoodleProblem.QuestionBankChanged, detail: renamedDetail);
         }
     }
 

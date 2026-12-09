@@ -935,5 +935,49 @@ public sealed class ApplyPlannerTests
 
         var separateModuleCollisions = ApplyPlanner.FindCrossLanguageCollisions([enPlan, roOtherCmidPlan]);
         Assert.Empty(separateModuleCollisions);
+
+        // Planned bank (absent in first snapshot) vs existing bank with same normalized name (present in second snapshot).
+        var absentBankFixtures = new Fixtures();
+        absentBankFixtures.UseSharedQuestionBanks();
+        var enPlannedBankPlan = ApplyPlanner.Plan(
+            Fixtures.Request(renamedQuiz, questionBankName: "Shared Bank") with
+            {
+                Language = Language.En,
+                QuizTitle = "Exam (EN)",
+            },
+            absentBankFixtures.Snapshot());
+
+        var presentBankFixtures = new Fixtures();
+        presentBankFixtures.QuestionBank(name: "shared   bank", id: 70, inspected: true);
+        var roExistingBankPlan = ApplyPlanner.Plan(
+            Fixtures.Request(renamedQuiz, questionBankName: "Shared Bank") with
+            {
+                Language = Language.Ro,
+                QuizTitle = "Exam (RO)",
+            },
+            presentBankFixtures.Snapshot());
+
+        var plannedVsExistingCollisions = ApplyPlanner.FindCrossLanguageCollisions([enPlannedBankPlan, roExistingBankPlan]);
+        Assert.Contains(plannedVsExistingCollisions, message => message.Contains("both import questions into category", StringComparison.Ordinal));
+        Assert.Contains(plannedVsExistingCollisions, message => message.Contains("both plan question idnumber(s)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void PlanBlocksSharedQuestionBankNamesLongerThanMoodleLimit()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var moodle = new Fixtures();
+        moodle.UseSharedQuestionBanks();
+        var oversizedName = new string(c: 'x', count: QuestionBankNames.MaxLength + 1);
+
+        var plan = ApplyPlanner.Plan(
+            Fixtures.Request(quiz, questionBankName: oversizedName),
+            moodle.Snapshot());
+
+        Assert.False(plan.IsReady);
+        Assert.False(plan.QuestionBank.HasValue);
+        var blocker = Assert.Single(plan.Blockers);
+        Assert.Equal(expected: ApplyBlockerKind.InvalidSettings, actual: blocker.Kind);
+        Assert.Contains(expectedSubstring: "255", actualString: blocker.Message);
     }
 }

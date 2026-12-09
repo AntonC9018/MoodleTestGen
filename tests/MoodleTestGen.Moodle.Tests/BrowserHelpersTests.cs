@@ -1088,6 +1088,35 @@ public sealed class BrowserHelpersTests
         }
     }
 
+    [Fact]
+    public void DefaultQuestionBankLocationThrowsConsistentInvalidOperationException()
+    {
+        QuestionBankLocation uninitialized = default;
+        Assert.Throws<InvalidOperationException>(() => _ = uninitialized.Context);
+        Assert.Throws<InvalidOperationException>(() => _ = uninitialized.CourseId);
+        Assert.Throws<InvalidOperationException>(() => _ = uninitialized.ModuleId);
+    }
+
+    [Fact]
+    public void VerifyBankMatchRejectsDeletedAndRenamedQuestionBanks()
+    {
+        var bankId = new MoodleCourseModuleId(55);
+        ExistingQuestionBank[] current = [new ExistingQuestionBank(Id: bankId, Name: "Shared  Bank")];
+
+        MoodleQuizApplier.VerifyBankMatch(banks: current, expectedId: bankId, expectedName: "shared bank");
+
+        var missingError = Assert.Throws<MoodleAutomationException>(() =>
+            MoodleQuizApplier.VerifyBankMatch(banks: [], expectedId: bankId, expectedName: "Shared Bank"));
+        Assert.Equal(expected: MoodleProblem.QuestionBankChanged, actual: missingError.Problem);
+        Assert.Contains(expectedSubstring: "no longer exists", actualString: missingError.Detail);
+
+        ExistingQuestionBank[] renamed = [new ExistingQuestionBank(Id: bankId, Name: "Renamed Bank")];
+        var renamedError = Assert.Throws<MoodleAutomationException>(() =>
+            MoodleQuizApplier.VerifyBankMatch(banks: renamed, expectedId: bankId, expectedName: "Shared Bank"));
+        Assert.Equal(expected: MoodleProblem.QuestionBankChanged, actual: renamedError.Problem);
+        Assert.Contains(expectedSubstring: "was renamed", actualString: renamedError.Detail);
+    }
+
     private static void WriteZipTextEntry(ZipArchive archive, string entryName, string content)
     {
         var entry = archive.CreateEntry(entryName);
