@@ -28,6 +28,10 @@ public static class ApplyPlanner
 
     public static ApplyPlan Plan(MoodleApplyRequest request, PreflightSnapshot snapshot)
     {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ValidateSnapshotForSharedBank(request, snapshot);
+
         var targets = Targets(request);
         var policy = request.ConflictPolicy;
         var conflicts = new List<DetectedConflict>();
@@ -103,6 +107,39 @@ public static class ApplyPlanner
     {
         var raw = request.QuestionBankName ?? request.QuizTitle;
         return QuestionBankNames.Normalize(raw);
+    }
+
+    private static void ValidateSnapshotForSharedBank(MoodleApplyRequest request, PreflightSnapshot snapshot)
+    {
+        if (snapshot.QuestionBankMode != QuestionBankMode.SharedModule)
+        {
+            return;
+        }
+        var targetName = TargetQuestionBankName(request);
+        var matches = snapshot.QuestionBanks
+            .Where(bank => QuestionBankNames.Equal(first: bank.Name, second: targetName))
+            .ToArray();
+        if (matches.Length == 0)
+        {
+            if (snapshot.InspectedQuestionBank.HasValue || snapshot.Categories.Count > 0 || snapshot.Questions.Count > 0)
+            {
+                var mismatchMessage =
+                    $"The preflight snapshot inspected a different shared Question Bank than '{targetName}'. Run PlanAsync again to collect a fresh preflight snapshot.";
+                throw new ArgumentException(message: mismatchMessage, paramName: nameof(snapshot));
+            }
+            return;
+        }
+        if (matches.Length == 1)
+        {
+            var expectedId = matches[0].Id;
+            if (!snapshot.InspectedQuestionBank.HasValue || snapshot.InspectedQuestionBank.ValueOrThrow != expectedId)
+            {
+                var uninspectedMessage = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The preflight snapshot did not inspect shared Question Bank '{targetName}' (cmid {expectedId.Value}). Run PlanAsync again to collect a fresh preflight snapshot.");
+                throw new ArgumentException(message: uninspectedMessage, paramName: nameof(snapshot));
+            }
+        }
     }
 
     private static OptionalPlannedQuestionBank ResolveQuestionBank(

@@ -281,6 +281,22 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         {
             throw new InvalidOperationException("Cannot apply a plan that has blockers.");
         }
+        if (plan.Snapshot.QuestionBankMode == QuestionBankMode.SharedModule)
+        {
+            if (!plan.QuestionBank.HasValue)
+            {
+                throw new InvalidOperationException("Cannot apply a SharedModule plan without a planned Question Bank.");
+            }
+            var plannedBank = plan.QuestionBank.ValueOrThrow;
+            var expectedInspected = plannedBank.WillCreate
+                ? OptionalMoodleCourseModuleId.Null
+                : plannedBank.ExistingId;
+            if (plan.Snapshot.InspectedQuestionBank != expectedInspected)
+            {
+                throw new InvalidOperationException(
+                    "The plan's preflight snapshot inspected a different shared Question Bank than the planned bank. Create a fresh plan with PlanAsync before applying.");
+            }
+        }
         cancellationToken.ThrowIfCancellationRequested();
         if (!plan.TryClaimForApply())
         {

@@ -980,4 +980,40 @@ public sealed class ApplyPlannerTests
         Assert.Equal(expected: ApplyBlockerKind.InvalidSettings, actual: blocker.Kind);
         Assert.Contains(expectedSubstring: "255", actualString: blocker.Message);
     }
+
+    [Fact]
+    public void PlanRejectsSharedBankSnapshotInspectedForDifferentBank()
+    {
+        var quiz = Fixtures.CreateQuiz();
+
+        // Snapshot inspected Bank A (cmid 101), while Bank B (cmid 102) also exists.
+        var bankAFixtures = new Fixtures();
+        var bankAId = bankAFixtures.QuestionBank(name: "Bank A", id: 101, inspected: true);
+        bankAFixtures.QuestionBank(name: "Bank B", id: 102, inspected: false);
+        var catA = bankAFixtures.Category("Exam");
+        bankAFixtures.Question(catA, name: "s1q1", idNumber: quiz.QuestionSets[0].Questions[0].IdNumber.Value.Value);
+        var bankASnapshot = bankAFixtures.Snapshot();
+
+        // Replanning for Bank A (same bank, different ConflictPolicy) succeeds.
+        var replanPolicy = Fixtures.Policy(category: ConflictResolution.Skip, duplicates: ConflictResolution.Skip);
+        var sameBankRequest = Fixtures.Request(quiz, policy: replanPolicy, questionBankName: "Bank A");
+        var sameBankPlan = ApplyPlanner.Plan(sameBankRequest, bankASnapshot);
+        Assert.True(sameBankPlan.IsReady);
+        Assert.Equal(expected: bankAId, actual: sameBankPlan.QuestionBank.ValueOrThrow.ExistingId.ValueOrThrow);
+
+        // Replanning Bank A's snapshot for Bank B (existing, uninspected) is rejected.
+        var bankBRequest = Fixtures.Request(quiz, questionBankName: "Bank B");
+        Assert.Throws<ArgumentException>(() => ApplyPlanner.Plan(bankBRequest, bankASnapshot));
+
+        // Replanning Bank A's snapshot for absent Bank C (will create) is rejected.
+        var bankCRequest = Fixtures.Request(quiz, questionBankName: "Bank C");
+        Assert.Throws<ArgumentException>(() => ApplyPlanner.Plan(bankCRequest, bankASnapshot));
+
+        // Replanning an absent-bank snapshot (InspectedQuestionBank == Null) for existing Bank A is rejected.
+        var uninspectedFixtures = new Fixtures();
+        uninspectedFixtures.QuestionBank(name: "Bank A", id: 101, inspected: false);
+        var uninspectedSnapshot = uninspectedFixtures.Snapshot();
+        var bankARequest = Fixtures.Request(quiz, questionBankName: "Bank A");
+        Assert.Throws<ArgumentException>(() => ApplyPlanner.Plan(bankARequest, uninspectedSnapshot));
+    }
 }
