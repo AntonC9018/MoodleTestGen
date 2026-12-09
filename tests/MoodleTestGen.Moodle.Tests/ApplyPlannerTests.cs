@@ -1015,5 +1015,19 @@ public sealed class ApplyPlannerTests
         var uninspectedSnapshot = uninspectedFixtures.Snapshot();
         var bankARequest = Fixtures.Request(quiz, questionBankName: "Bank A");
         Assert.Throws<ArgumentException>(() => ApplyPlanner.Plan(bankARequest, uninspectedSnapshot));
+
+        // Replanning Bank A's inspected snapshot for an ambiguous bank name (>1 matches) is also rejected.
+        var ambiguousAfterInspectedFixtures = new Fixtures();
+        ambiguousAfterInspectedFixtures.QuestionBank(name: "Bank A", id: 101, inspected: true);
+        ambiguousAfterInspectedFixtures.QuestionBank(name: "Dup Bank", id: 201, inspected: false);
+        ambiguousAfterInspectedFixtures.QuestionBank(name: "dup  bank", id: 202, inspected: false);
+        var dupCat = ambiguousAfterInspectedFixtures.Category("Exam");
+        ambiguousAfterInspectedFixtures.Question(
+            dupCat,
+            name: "s1q1",
+            idNumber: quiz.QuestionSets[0].Questions[0].IdNumber.Value.Value);
+        var ambiguousSnapshot = ambiguousAfterInspectedFixtures.Snapshot();
+        var dupRequest = Fixtures.Request(quiz, questionBankName: "Dup Bank");
+        Assert.Throws<ArgumentException>(() => ApplyPlanner.Plan(dupRequest, ambiguousSnapshot));
     }
 }

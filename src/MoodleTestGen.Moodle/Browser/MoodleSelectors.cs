@@ -293,12 +293,12 @@ internal static class MoodleSelectors
     internal static class QuestionBanks
     {
         public const string BankItems =
-            "#region-main .shared-banks .question-banks-list li";
+            "#region-main .shared-banks .question-banks-list > ul > li";
 
         /// <summary>
         /// Reads each shared <c>mod_qbank</c> entry's canonical title link from
         /// <c>question/templates/question_banks_list.mustache</c>, ignoring icon links,
-        /// <c>.manage-bank-actions</c>, and any links inside user-authored descriptions.
+        /// <c>.manage-bank-actions</c>, and any links or nested lists inside user-authored descriptions.
         /// </summary>
         public const string ReadSharedBanksScript = $$"""
             (items) => {
@@ -322,7 +322,7 @@ internal static class MoodleSelectors
                     return Number.isInteger(cmid) && cmid > 0 ? cmid : 0;
                 };
                 for (const item of items) {
-                    if (item.closest('.private-banks')) {
+                    if (item.closest('.private-banks') || item.parentElement?.closest('li')) {
                         continue;
                     }
                     let candidates = item.querySelectorAll(

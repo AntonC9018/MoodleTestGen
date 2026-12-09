@@ -607,6 +607,35 @@ public sealed class BrowserHelpersTests
 
         MoodleQuizApplier.ValidateAndClaimPlanForApply(readyPlan);
         Assert.Throws<InvalidOperationException>(() => MoodleQuizApplier.ValidateAndClaimPlanForApply(readyPlan));
+
+        var sharedFixtures = new Fixtures();
+        var bankAId = sharedFixtures.QuestionBank(name: "Bank A", id: 101, inspected: true);
+        sharedFixtures.QuestionBank(name: "Bank B", id: 102, inspected: false);
+        var sharedSnapshot = sharedFixtures.Snapshot();
+        var sharedPlan = ApplyPlanner.Plan(Fixtures.Request(quiz, questionBankName: "Bank A"), sharedSnapshot);
+
+        var missingBankPlan = sharedPlan with
+        {
+            QuestionBank = OptionalPlannedQuestionBank.Null,
+        };
+        Assert.Throws<InvalidOperationException>(() => MoodleQuizApplier.ValidateAndClaimPlanForApply(missingBankPlan));
+
+        var willCreateWithInspectedPlan = sharedPlan with
+        {
+            QuestionBank = new PlannedQuestionBank(Name: "Bank C", ExistingId: OptionalMoodleCourseModuleId.Null),
+        };
+        Assert.Throws<InvalidOperationException>(
+            () => MoodleQuizApplier.ValidateAndClaimPlanForApply(willCreateWithInspectedPlan));
+
+        var wrongExistingBankPlan = sharedPlan with
+        {
+            QuestionBank = new PlannedQuestionBank(Name: "Bank B", ExistingId: new MoodleCourseModuleId(102)),
+        };
+        Assert.Throws<InvalidOperationException>(
+            () => MoodleQuizApplier.ValidateAndClaimPlanForApply(wrongExistingBankPlan));
+
+        Assert.Equal(expected: bankAId, actual: sharedPlan.QuestionBank.ValueOrThrow.ExistingId.ValueOrThrow);
+        MoodleQuizApplier.ValidateAndClaimPlanForApply(sharedPlan);
     }
 
     [Fact]
@@ -1092,6 +1121,7 @@ public sealed class BrowserHelpersTests
     public void DefaultQuestionBankLocationThrowsConsistentInvalidOperationException()
     {
         QuestionBankLocation uninitialized = default;
+        Assert.Throws<InvalidOperationException>(() => _ = uninitialized.Kind);
         Assert.Throws<InvalidOperationException>(() => _ = uninitialized.Context);
         Assert.Throws<InvalidOperationException>(() => _ = uninitialized.CourseId);
         Assert.Throws<InvalidOperationException>(() => _ = uninitialized.ModuleId);

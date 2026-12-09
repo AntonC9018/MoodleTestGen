@@ -119,7 +119,7 @@ public static class ApplyPlanner
         var matches = snapshot.QuestionBanks
             .Where(bank => QuestionBankNames.Equal(first: bank.Name, second: targetName))
             .ToArray();
-        if (matches.Length == 0)
+        if (matches.Length != 1)
         {
             if (snapshot.InspectedQuestionBank.HasValue || snapshot.Categories.Count > 0 || snapshot.Questions.Count > 0)
             {
@@ -129,16 +129,13 @@ public static class ApplyPlanner
             }
             return;
         }
-        if (matches.Length == 1)
+        var expectedId = matches[0].Id;
+        if (!snapshot.InspectedQuestionBank.HasValue || snapshot.InspectedQuestionBank.ValueOrThrow != expectedId)
         {
-            var expectedId = matches[0].Id;
-            if (!snapshot.InspectedQuestionBank.HasValue || snapshot.InspectedQuestionBank.ValueOrThrow != expectedId)
-            {
-                var uninspectedMessage = string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"The preflight snapshot did not inspect shared Question Bank '{targetName}' (cmid {expectedId.Value}). Run PlanAsync again to collect a fresh preflight snapshot.");
-                throw new ArgumentException(message: uninspectedMessage, paramName: nameof(snapshot));
-            }
+            var uninspectedMessage = string.Create(
+                CultureInfo.InvariantCulture,
+                $"The preflight snapshot did not inspect shared Question Bank '{targetName}' (cmid {expectedId.Value}). Run PlanAsync again to collect a fresh preflight snapshot.");
+            throw new ArgumentException(message: uninspectedMessage, paramName: nameof(snapshot));
         }
     }
 

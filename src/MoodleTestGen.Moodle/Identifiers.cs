@@ -121,17 +121,25 @@ public enum QuestionBankLocationKind
 /// </summary>
 public readonly record struct QuestionBankLocation
 {
+    private readonly QuestionBankLocationKind _kind;
     private readonly int _id;
     private readonly MoodleContextId _context;
 
     private QuestionBankLocation(QuestionBankLocationKind kind, int id, MoodleContextId context)
     {
-        Kind = kind;
+        _kind = kind;
         _id = id;
         _context = context;
     }
 
-    public QuestionBankLocationKind Kind { get; }
+    public QuestionBankLocationKind Kind
+    {
+        get
+        {
+            ThrowIfUninitialized();
+            return _kind;
+        }
+    }
 
     public MoodleContextId Context
     {
@@ -147,7 +155,7 @@ public readonly record struct QuestionBankLocation
         get
         {
             ThrowIfUninitialized();
-            if (Kind != QuestionBankLocationKind.Course)
+            if (_kind != QuestionBankLocationKind.Course)
             {
                 throw new InvalidOperationException("This question bank location refers to a module bank, not a course bank.");
             }
@@ -160,7 +168,7 @@ public readonly record struct QuestionBankLocation
         get
         {
             ThrowIfUninitialized();
-            if (Kind != QuestionBankLocationKind.Module)
+            if (_kind != QuestionBankLocationKind.Module)
             {
                 throw new InvalidOperationException("This question bank location refers to a course bank, not a module bank.");
             }

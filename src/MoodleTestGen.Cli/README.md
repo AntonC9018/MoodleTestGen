@@ -22,7 +22,7 @@ Configure defaults in `appsettings.json` (`Moodle:BaseUrl`, `Moodle:Username`, `
 `Moodle:SectionId`, or `Moodle:SectionName`) or in C# via `app.ConfigureMoodle(...)` and
 `AddQuiz(...).ConfigureMoodle(...)`. Supply passwords via user secrets or
 `MOODLETESTGEN__Moodle__Password`. Select the target course section with `--section <number>`
-(0-based, default `0`), `--section-id <id>` (Moodle `course_sections.id`), or `--section-name <text>`
-(matched case-insensitively with normalized whitespace), and override Moodle 5.0's shared Question
-Bank name with `--question-bank <name>`. Use `--dry-run` to preview and the `--on-*` options to
-resolve conflicts.
+(0-based, default `0`), `--section-id <id>` (Moodle `course_sections.id`), or
+`--section-name <text>` (matched case-insensitively with normalized whitespace), and override
+Moodle 5.0's shared Question Bank name with `--question-bank <name>`. Use `--dry-run` to preview
+and the `--on-*` options to resolve conflicts.

@@ -69,7 +69,8 @@ app.AddQuiz("arithmetic", ConfigureArithmetic)
     {
         m.CourseId = 2;
         m.Section = MoodleSectionSelector.ByName("Exams");
-        m.TitleFunc = (_, lang) => $"Arithmetic {DateTime.Now.Year} ({lang.ToString().ToUpperInvariant()})";
+        m.TitleFunc = (_, lang) =>
+            $"Arithmetic {DateTime.Now.Year} ({lang.ToString().ToUpperInvariant()})";
     })
     .ConfigurePrint(p => p.Duration = TimeSpan.FromMinutes(45));
 ```

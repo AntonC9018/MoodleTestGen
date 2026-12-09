@@ -429,6 +429,10 @@ public sealed class MoodleApplyTests
                           <div class="manage-bank-actions d-inline-block"></div>
                           <div class="no-overflow">
                             <p>Related: <a href="http://127.0.0.1:8500/question/edit.php?cmid=43">Wrong Label From Description</a></p>
+                            <ul>
+                              <li><a href="http://127.0.0.1:8500/question/edit.php?cmid=43">Wrong Label From Nested List</a></li>
+                              <li><a href="http://127.0.0.1:8500/mod/qbank/view.php?id=77">Spurious Bank From Nested List</a></li>
+                            </ul>
                           </div>
                         </div>
                       </li>
