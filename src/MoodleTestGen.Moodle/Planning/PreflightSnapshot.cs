@@ -5,9 +5,40 @@ public sealed record PreflightSnapshot(
     MoodleCourse Course,
     IReadOnlyList<ExistingCategory> Categories,
     IReadOnlyList<ExistingQuestion> Questions,
-    IReadOnlyList<ExistingQuiz> Quizzes);
+    IReadOnlyList<ExistingQuiz> Quizzes,
+    IReadOnlyList<ExistingSection> Sections)
+{
+    public PreflightSnapshot(
+        MoodleCourse Course,
+        IReadOnlyList<ExistingCategory> Categories,
+        IReadOnlyList<ExistingQuestion> Questions,
+        IReadOnlyList<ExistingQuiz> Quizzes)
+        : this(
+            Course: Course,
+            Categories: Categories,
+            Questions: Questions,
+            Quizzes: Quizzes,
+            Sections: [])
+    {
+    }
+
+    public void Deconstruct(
+        out MoodleCourse Course,
+        out IReadOnlyList<ExistingCategory> Categories,
+        out IReadOnlyList<ExistingQuestion> Questions,
+        out IReadOnlyList<ExistingQuiz> Quizzes)
+    {
+        Course = this.Course;
+        Categories = this.Categories;
+        Questions = this.Questions;
+        Quizzes = this.Quizzes;
+    }
+}
 
 public sealed record MoodleCourse(MoodleCourseId Id, MoodleContextId Context);
+
+/// <summary>A course section found on the Moodle course page.</summary>
+public sealed record ExistingSection(MoodleCourseSection Number, MoodleSectionId Id, string Name);
 
 /// <summary>
 /// A Question Bank Category in the course context. <see cref="Path"/> is relative to the course's

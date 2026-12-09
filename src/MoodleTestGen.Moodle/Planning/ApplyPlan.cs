@@ -11,8 +11,8 @@ public sealed record MoodleApplyRequest
     public required MoodleCourseId CourseId { get; init; }
     public required string QuizTitle { get; init; }
 
-    /// <summary>The course section that receives the new Moodle Quiz.</summary>
-    public MoodleCourseSection Section { get; init; }
+    /// <summary>The course section selector that receives the new Moodle Quiz; defaults to section 0.</summary>
+    public MoodleSectionSelector Section { get; init; } = MoodleSectionSelector.Default;
 
     public MoodleQuizSettings Settings { get; init; } = new();
     public ConflictPolicy ConflictPolicy { get; init; } = ConflictPolicy.AbortOnAnyConflict;
@@ -76,9 +76,68 @@ public enum ApplyBlockerKind
     /// <summary>Random selection only draws from the new categories, so it cannot reuse skipped questions.</summary>
     RandomSelectionWithReusedQuestions,
     NotEnoughQuestionsForRandomSelection,
+    /// <summary>The requested course section number, id, or name does not exist in the course.</summary>
+    SectionNotFound,
+    /// <summary>Multiple course sections match the requested section name.</summary>
+    AmbiguousSectionName,
 }
 
 public sealed record ApplyBlocker(ApplyBlockerKind Kind, string Message);
+
+/// <summary>The target course section resolved during planning.</summary>
+public readonly record struct PlannedSection(
+    MoodleCourseSection Number,
+    OptionalMoodleSectionId Id,
+    string Name)
+{
+    public string Describe()
+    {
+        if (Id.HasValue && Name.Length > 0)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{Number.Value} (id {Id.ValueOrThrow.Value}, '{Name}')");
+        }
+        if (Id.HasValue)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{Number.Value} (id {Id.ValueOrThrow.Value})");
+        }
+        if (Name.Length > 0)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{Number.Value} ('{Name}')");
+        }
+        return Number.Value.ToString(CultureInfo.InvariantCulture);
+    }
+}
+
+public readonly record struct OptionalPlannedSection
+{
+    private readonly PlannedSection _value;
+
+    private OptionalPlannedSection(PlannedSection value, bool hasValue)
+    {
+        _value = value;
+        HasValue = hasValue;
+    }
+
+    public bool HasValue { get; }
+
+    public PlannedSection ValueOrThrow
+    {
+        get
+        {
+            if (!HasValue)
+            {
+                throw new InvalidOperationException("No course section was resolved for this plan.");
+            }
+            return _value;
+        }
+    }
+
+    public static OptionalPlannedSection Null => default;
+
+    public static OptionalPlannedSection Some(PlannedSection value) => new(value: value, hasValue: true);
+
+    public static implicit operator OptionalPlannedSection(PlannedSection value) => Some(value);
+}
 
 public sealed record PlannedQuestion(
     QuizQuestion Question,
@@ -110,6 +169,9 @@ public sealed record ApplyPlan
 
     /// <summary>The effective Moodle Quiz title, renamed when an existing one is resolved with CreateNew.</summary>
     public required string QuizTitle { get; init; }
+
+    /// <summary>The resolved course section, or <see cref="OptionalPlannedSection.Null"/> when section resolution blocked the plan.</summary>
+    public OptionalPlannedSection Section { get; init; } = OptionalPlannedSection.Null;
 
     public bool IsReady => Blockers.Count == 0;
     public int ImportCount => Questions.Count(question => question.IsImported);

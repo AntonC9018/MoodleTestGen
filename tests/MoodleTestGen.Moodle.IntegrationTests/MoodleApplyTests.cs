@@ -32,6 +32,9 @@ public sealed class MoodleApplyTests
         {
             ["Moodle:BaseUrl"] = options.BaseUrl.AbsoluteUri,
             ["Moodle:CourseId"] = null,
+            ["Moodle:Section"] = null,
+            ["Moodle:SectionId"] = null,
+            ["Moodle:SectionName"] = null,
             ["Moodle:Username"] = options.Username,
             ["Moodle:Password"] = options.Password,
             ["Moodle:StorageStatePath"] = options.StorageStatePath,
@@ -131,6 +134,59 @@ public sealed class MoodleApplyTests
         var result = await applier.ApplyAsync(plan);
 
         Assert.Equal(expected: 4, actual: result.QuizSlots);
+    }
+
+    [MoodleDockerFact]
+    public async Task PlanAndApplyResolveSectionByNumberIdAndName()
+    {
+        using var directory = new TestDirectory();
+        await using var applier = await MoodleQuizApplier.ConnectAsync(MoodleDockerEnvironment.Options(directory));
+        var baseRequest = CreateRequest(UniqueName("Section"), setCount: 1, questionsPerSet: 1);
+
+        var defaultPlan = await applier.PlanAsync(baseRequest);
+        Assert.True(defaultPlan.IsReady, ApplyPlanReport.Render(defaultPlan));
+        Assert.True(defaultPlan.Section.HasValue);
+        Assert.True(defaultPlan.Snapshot.Sections.Count >= 2);
+        var section1 = defaultPlan.Snapshot.Sections.Single(section => section.Number.Value == 1);
+        Assert.True(section1.Name.Length > 0);
+
+        var byIdPlan = await applier.PlanAsync(baseRequest with
+        {
+            Section = section1.Id,
+        });
+        Assert.True(byIdPlan.IsReady, ApplyPlanReport.Render(byIdPlan));
+        Assert.Equal(expected: section1.Number, actual: byIdPlan.Section.ValueOrThrow.Number);
+        Assert.Equal(expected: section1.Id, actual: byIdPlan.Section.ValueOrThrow.Id.ValueOrThrow);
+
+        var byNamePlan = await applier.PlanAsync(baseRequest with
+        {
+            Section = MoodleSectionSelector.ByName($"  {section1.Name.ToUpperInvariant()}  "),
+        });
+        Assert.True(byNamePlan.IsReady, ApplyPlanReport.Render(byNamePlan));
+        Assert.Equal(expected: section1.Number, actual: byNamePlan.Section.ValueOrThrow.Number);
+        Assert.Equal(expected: section1.Id, actual: byNamePlan.Section.ValueOrThrow.Id.ValueOrThrow);
+
+        var missingSectionPlan = await applier.PlanAsync(baseRequest with
+        {
+            Section = MoodleSectionSelector.ByName("Nonexistent Section 999"),
+        });
+        Assert.False(missingSectionPlan.IsReady);
+        Assert.Contains(
+            missingSectionPlan.Blockers,
+            blocker => blocker.Kind == ApplyBlockerKind.SectionNotFound);
+
+        var result = await applier.ApplyAsync(byNamePlan);
+        Assert.Equal(expected: 1, actual: result.QuizSlots);
+
+        await applier.Session.GotoPagePrefixAsync(
+            relativeUrl: MoodleUrls.CourseView(baseRequest.CourseId),
+            expectedPageIdPrefix: MoodleSelectors.PageIds.CourseViewPrefix);
+        var placedActivitySelector = string.Create(
+            CultureInfo.InvariantCulture,
+            $"#region-main li[data-for=\"section\"][data-id=\"{section1.Id.Value}\"] li#module-{result.QuizId.Value}");
+        var placedActivity = applier.Session.Page.Locator(placedActivitySelector);
+        var placedActivityCount = await placedActivity.CountAsync();
+        Assert.Equal(expected: 1, actual: placedActivityCount);
     }
 
     [MoodleDockerFact]

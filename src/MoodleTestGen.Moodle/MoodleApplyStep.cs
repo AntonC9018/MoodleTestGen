@@ -3,7 +3,7 @@ using MoodleTestGen.Moodle.Browser;
 
 namespace MoodleTestGen.Moodle;
 
-/// <summary>The stages of <c>moodle apply</c>, in order. Failures report the stage they happened in.</summary>
+/// <summary>The stages of <c>moodle apply</c>. Failures report the stage they happened in.</summary>
 public enum MoodleApplyStep
 {
     Connect,
@@ -17,6 +17,7 @@ public enum MoodleApplyStep
     ConfigureQuiz,
     VerifyQuiz,
     PublishQuiz,
+    ReadSections,
 }
 
 public static class MoodleApplySteps
@@ -28,6 +29,7 @@ public static class MoodleApplySteps
             .Set(MoodleApplyStep.ReadCategories, "reading the course Question Bank Categories")
             .Set(MoodleApplyStep.ReadQuestions, "reading existing questions")
             .Set(MoodleApplyStep.ReadQuizzes, "reading existing Moodle Quizzes")
+            .Set(MoodleApplyStep.ReadSections, "reading the course sections")
             .Set(MoodleApplyStep.ImportQuestions, "importing questions from Moodle XML")
             .Set(MoodleApplyStep.VerifyImport, "verifying the imported questions")
             .Set(MoodleApplyStep.CreateQuiz, "creating the Moodle Quiz")

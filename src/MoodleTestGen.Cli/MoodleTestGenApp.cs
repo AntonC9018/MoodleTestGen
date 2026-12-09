@@ -483,6 +483,9 @@ public sealed class MoodleSettings
     public string? Password { get; set; }
     public string? StorageStatePath { get; set; }
     public int? CourseId { get; set; }
+    public int? Section { get; set; }
+    public int? SectionId { get; set; }
+    public string? SectionName { get; set; }
     public string? DiagnosticsDirectory { get; set; }
     public string? BrowserExecutablePath { get; set; }
 }

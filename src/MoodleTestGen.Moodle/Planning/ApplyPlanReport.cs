@@ -111,6 +111,10 @@ public static class ApplyPlanReport
     {
         var settings = plan.Request.Settings;
         writer.WriteLine($"Moodle Quiz: create '{plan.QuizTitle}'");
+        var section = plan.Section.HasValue
+            ? plan.Section.ValueOrThrow.Describe()
+            : $"unresolved ({plan.Request.Section.Describe()})";
+        writer.WriteLine($"  section: {section}");
         if (settings.RandomQuestionsPerCategory.HasValue)
         {
             var count = settings.RandomQuestionsPerCategory.ValueOrThrow.Value;

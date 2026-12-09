@@ -9,6 +9,7 @@ internal sealed class Fixtures
     private readonly List<ExistingCategory> _categories = [];
     private readonly List<ExistingQuestion> _questions = [];
     private readonly List<ExistingQuiz> _quizzes = [];
+    private readonly List<ExistingSection> _sections = [];
     private int _nextId = 100;
 
     public static Quiz CreateQuiz(
@@ -53,7 +54,11 @@ internal sealed class Fixtures
         questions.MultiChoice(Configure);
     }
 
-    public static MoodleApplyRequest Request(Quiz quiz, ConflictPolicy? policy = null, MoodleQuizSettings? settings = null)
+    public static MoodleApplyRequest Request(
+        Quiz quiz,
+        ConflictPolicy? policy = null,
+        MoodleQuizSettings? settings = null,
+        MoodleSectionSelector? section = null)
     {
         var language = quiz.Languages[0];
         return new MoodleApplyRequest
@@ -62,6 +67,7 @@ internal sealed class Fixtures
             Language = language,
             CourseId = CourseId,
             QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, language),
+            Section = section ?? MoodleSectionSelector.Default,
             ConflictPolicy = policy ?? ConflictPolicy.AbortOnAnyConflict,
             Settings = settings ?? new MoodleQuizSettings(),
         };
@@ -113,6 +119,14 @@ internal sealed class Fixtures
         return id;
     }
 
+    public MoodleSectionId Section(int number, string name, int? id = null)
+    {
+        var sectionId = new MoodleSectionId(id ?? NextId());
+        var sectionNumber = new MoodleCourseSection(number);
+        _sections.Add(new ExistingSection(Number: sectionNumber, Id: sectionId, Name: name));
+        return sectionId;
+    }
+
     /// <summary>Adds the base category with every question of the quiz, as a previous apply would.</summary>
     public void PreviouslyApplied(Quiz quiz)
     {
@@ -137,6 +151,7 @@ internal sealed class Fixtures
             Course: course,
             Categories: _categories.ToArray(),
             Questions: _questions.ToArray(),
-            Quizzes: _quizzes.ToArray());
+            Quizzes: _quizzes.ToArray(),
+            Sections: _sections.ToArray());
     }
 }

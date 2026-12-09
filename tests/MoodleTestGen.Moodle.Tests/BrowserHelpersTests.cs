@@ -223,9 +223,13 @@ public sealed class BrowserHelpersTests
         Assert.True(MoodleApplySteps.IsMutating(MoodleApplyStep.ImportQuestions));
         Assert.True(MoodleApplySteps.IsMutating(MoodleApplyStep.PublishQuiz));
         Assert.False(MoodleApplySteps.IsMutating(MoodleApplyStep.VerifyImport));
+        Assert.False(MoodleApplySteps.IsMutating(MoodleApplyStep.ReadSections));
+        Assert.Equal(expected: "reading the course sections", actual: MoodleApplySteps.Describe(MoodleApplyStep.ReadSections));
         Assert.Equal(expected: "making the Moodle Quiz visible", actual: MoodleApplySteps.Describe(MoodleApplyStep.PublishQuiz));
         var editQuizUrl = MoodleUrls.EditQuiz(new MoodleCourseModuleId(42));
         Assert.Equal(expected: "course/modedit.php?update=42&return=1", actual: editQuizUrl);
+        var courseViewUrl = MoodleUrls.CourseView(new MoodleCourseId(7));
+        Assert.Equal(expected: "course/view.php?id=7", actual: courseViewUrl);
     }
 
     [Theory]
@@ -319,6 +323,10 @@ public sealed class BrowserHelpersTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleCourseId(0));
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleCourseId(1));
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleCourseSection(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleSectionId(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleSectionId(-4));
+        Assert.Throws<ArgumentException>(() => MoodleSectionSelector.ByName(""));
+        Assert.Throws<ArgumentException>(() => MoodleSectionSelector.ByName("   \t\n "));
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleContextId(0));
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleContextId(-5));
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoodleCategoryId(0));
@@ -786,6 +794,142 @@ public sealed class BrowserHelpersTests
 
         await Assert.ThrowsAsync<TaskCanceledException>(() => waitTask);
         pending.SetException(new InvalidOperationException("Late fault after cancellation"));
+    }
+
+    [Fact]
+    public void SectionSelectorEnforcesKindAndNormalizesNames()
+    {
+        MoodleSectionSelector defaultSelector = default;
+        Assert.Equal(expected: MoodleSectionSelector.Default, actual: defaultSelector);
+        Assert.Equal(expected: MoodleSectionSelectorKind.Number, actual: defaultSelector.Kind);
+        Assert.Equal(expected: 0, actual: defaultSelector.Number.Value);
+        Assert.Throws<InvalidOperationException>(() => _ = defaultSelector.Id);
+        Assert.Throws<InvalidOperationException>(() => _ = defaultSelector.Name);
+
+        MoodleSectionSelector byId = new MoodleSectionId(42);
+        Assert.Equal(expected: MoodleSectionSelectorKind.Id, actual: byId.Kind);
+        Assert.Equal(expected: 42, actual: byId.Id.Value);
+        Assert.Throws<InvalidOperationException>(() => _ = byId.Number);
+        Assert.Throws<InvalidOperationException>(() => _ = byId.Name);
+
+        var byName = MoodleSectionSelector.ByName("  Week  1:\nIntro\u00A0 ");
+        Assert.Equal(expected: MoodleSectionSelectorKind.Name, actual: byName.Kind);
+        Assert.Equal(expected: "Week 1: Intro", actual: byName.Name);
+        Assert.Equal(expected: MoodleSectionSelector.ByName("Week 1: Intro"), actual: byName);
+        Assert.Throws<InvalidOperationException>(() => _ = byName.Number);
+        Assert.Throws<InvalidOperationException>(() => _ = byName.Id);
+
+        Assert.False(OptionalPlannedSection.Null.HasValue);
+        Assert.Throws<InvalidOperationException>(() => _ = OptionalPlannedSection.Null.ValueOrThrow);
+    }
+
+    [Fact]
+    public void CoursePageParseSectionsSortsNormalizesDeduplicatesAndRejectsInvalidRows()
+    {
+        using var validDoc = JsonDocument.Parse("""
+            [
+                { "number": 2, "id": 15, "name": "  Week\n  2\u00A0 " },
+                { "number": 0, "id": 12, "name": "General" },
+                { "number": 1, "id": 14, "name": "Topic 1" },
+                { "number": 1, "id": 14, "name": "Topic 1" }
+            ]
+            """);
+
+        var sections = CoursePage.ParseSections(validDoc.RootElement);
+
+        Assert.Equal(expected: 3, actual: sections.Count);
+        Assert.Equal(expected: 0, actual: sections[0].Number.Value);
+        Assert.Equal(expected: 12, actual: sections[0].Id.Value);
+        Assert.Equal(expected: "General", actual: sections[0].Name);
+        Assert.Equal(expected: 1, actual: sections[1].Number.Value);
+        Assert.Equal(expected: 14, actual: sections[1].Id.Value);
+        Assert.Equal(expected: "Topic 1", actual: sections[1].Name);
+        Assert.Equal(expected: 2, actual: sections[2].Number.Value);
+        Assert.Equal(expected: 15, actual: sections[2].Id.Value);
+        Assert.Equal(expected: "Week 2", actual: sections[2].Name);
+
+        foreach (var invalidJson in new[]
+        {
+            """[{ "number": -1, "id": 12, "name": "General" }]""",
+            """[{ "number": 0, "id": 0, "name": "General" }]""",
+            """[{ "number": 0, "id": 12, "name": "General" }, { "number": 1, "id": 12, "name": "Conflict" }]""",
+        })
+        {
+            using var invalidDoc = JsonDocument.Parse(invalidJson);
+            var error = Assert.Throws<MoodleAutomationException>(() => CoursePage.ParseSections(invalidDoc.RootElement));
+            Assert.Equal(expected: MoodleProblem.UnrecognizedPage, actual: error.Problem);
+        }
+    }
+
+    [Theory]
+    [InlineData("page-course-view-topics", false, true)]
+    [InlineData("page-course-view-weeks", false, true)]
+    [InlineData("page-course-view-tiles", true, true)]
+    [InlineData("page-course-view-singleactivity", false, false)]
+    [InlineData("page-course-view-social", false, false)]
+    public void CoursePageRequiresNonEmptySectionsForSectionedCourseFormats(
+        string bodyId,
+        bool hasSectionListContainer,
+        bool expectedRequired)
+    {
+        var actual = CoursePage.RequiresNonEmptySections(
+            bodyId: bodyId,
+            hasSectionListContainer: hasSectionListContainer);
+
+        Assert.Equal(expected: expectedRequired, actual: actual);
+    }
+
+    [Fact]
+    public void VerifyPlannedSectionAcceptsUnchangedAndLegacyFallbackAndRejectsMovedOrDeletedSection()
+    {
+        var sectionNumber0 = new MoodleCourseSection(0);
+        var sectionNumber2 = new MoodleCourseSection(2);
+        var sectionNumber3 = new MoodleCourseSection(3);
+        var sectionId12 = new MoodleSectionId(12);
+        var sectionId45 = new MoodleSectionId(45);
+        var section0 = new ExistingSection(Number: sectionNumber0, Id: sectionId12, Name: "General");
+        var section2 = new ExistingSection(Number: sectionNumber2, Id: sectionId45, Name: "Midterm");
+        var section3Moved = new ExistingSection(Number: sectionNumber3, Id: sectionId45, Name: "Midterm");
+
+        var legacyPlanned = new PlannedSection(
+            Number: sectionNumber2,
+            Id: OptionalMoodleSectionId.Null,
+            Name: "");
+        MoodleQuizApplier.VerifyPlannedSection(planned: legacyPlanned, currentSections: []);
+
+        var planned = new PlannedSection(
+            Number: sectionNumber2,
+            Id: sectionId45,
+            Name: "Midterm");
+        MoodleQuizApplier.VerifyPlannedSection(planned: planned, currentSections: [section0, section2]);
+
+        var movedError = Assert.Throws<MoodleAutomationException>(() =>
+            MoodleQuizApplier.VerifyPlannedSection(planned: planned, currentSections: [section0, section3Moved]));
+        Assert.Equal(expected: MoodleProblem.SectionChanged, actual: movedError.Problem);
+        Assert.Contains(expectedSubstring: "moved from section 2 to section 3", actualString: movedError.Message);
+
+        var deletedError = Assert.Throws<MoodleAutomationException>(() =>
+            MoodleQuizApplier.VerifyPlannedSection(planned: planned, currentSections: [section0]));
+        Assert.Equal(expected: MoodleProblem.SectionChanged, actual: deletedError.Problem);
+        Assert.Contains(expectedSubstring: "no longer exists", actualString: deletedError.Message);
+    }
+
+    [Fact]
+    public void PreflightSnapshotPreservesFourValueDeconstructionAndEnumValues()
+    {
+        var snapshot = new Fixtures().Snapshot();
+        var (course, categories, questions, quizzes) = snapshot;
+
+        Assert.Equal(expected: Fixtures.CourseId, actual: course.Id);
+        Assert.Empty(categories);
+        Assert.Empty(questions);
+        Assert.Empty(quizzes);
+        Assert.Equal(expected: 4, actual: (int) MoodleApplyStep.ImportQuestions);
+        Assert.Equal(expected: 10, actual: (int) MoodleApplyStep.PublishQuiz);
+        Assert.Equal(expected: 11, actual: (int) MoodleApplyStep.ReadSections);
+        Assert.Equal(expected: 16, actual: (int) MoodleProblem.QuestionNotOffered);
+        Assert.Equal(expected: 17, actual: (int) MoodleProblem.SlotCountMismatch);
+        Assert.Equal(expected: 18, actual: (int) MoodleProblem.SectionChanged);
     }
 
     private static void WriteZipTextEntry(ZipArchive archive, string entryName, string content)

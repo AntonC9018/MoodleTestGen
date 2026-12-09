@@ -8,6 +8,7 @@ namespace MoodleTestGen.Moodle;
 public static class ApplyPlanner
 {
     private const int MaximumCopyNumber = 1000;
+    private const int MaximumListedSections = 20;
 
     private static readonly OneForEachEnumMemberArray<QuizEditability, string> EditabilityDescriptions =
         OneForEach.Enum<QuizEditability>()
@@ -74,6 +75,10 @@ public static class ApplyPlanner
 
         var categoriesToCreate = CategoriesToCreate(questions, existingPaths);
         var blockers = Blockers(request, snapshot, conflicts, questions);
+        var resolvedSection = ResolveSection(
+            selector: request.Section,
+            sections: snapshot.Sections,
+            blockers: blockers);
         return new ApplyPlan
         {
             Request = request,
@@ -84,6 +89,7 @@ public static class ApplyPlanner
             CategoriesToCreate = categoriesToCreate,
             Questions = questions,
             QuizTitle = quizTitle,
+            Section = resolvedSection,
         };
     }
 
@@ -487,6 +493,100 @@ public static class ApplyPlanner
     {
         var editability = EditabilityDescriptions[quiz.Editability];
         return $"'{quiz.Title}' (cmid {quiz.Id.Value}, {editability})";
+    }
+
+    private static OptionalPlannedSection ResolveSection(
+        MoodleSectionSelector selector,
+        IReadOnlyList<ExistingSection> sections,
+        List<ApplyBlocker> blockers)
+    {
+        if (sections.Count == 0)
+        {
+            if (selector.Kind == MoodleSectionSelectorKind.Number)
+            {
+                return new PlannedSection(
+                    Number: selector.Number,
+                    Id: OptionalMoodleSectionId.Null,
+                    Name: "");
+            }
+            var requested = selector.Describe();
+            var message = $"Course {requested} could not be resolved because no course sections were read from the course page.";
+            blockers.Add(new ApplyBlocker(Kind: ApplyBlockerKind.SectionNotFound, Message: message));
+            return OptionalPlannedSection.Null;
+        }
+        switch (selector.Kind)
+        {
+            case MoodleSectionSelectorKind.Number:
+                {
+                    var match = sections.FirstOrDefault(section => section.Number == selector.Number);
+                    if (match is not null)
+                    {
+                        return ToPlannedSection(match);
+                    }
+                    var available = FormatSections(sections);
+                    var message = $"Course section {selector.Number.Value} was not found. Available sections: {available}.";
+                    blockers.Add(new ApplyBlocker(Kind: ApplyBlockerKind.SectionNotFound, Message: message));
+                    return OptionalPlannedSection.Null;
+                }
+            case MoodleSectionSelectorKind.Id:
+                {
+                    var match = sections.FirstOrDefault(section => section.Id == selector.Id);
+                    if (match is not null)
+                    {
+                        return ToPlannedSection(match);
+                    }
+                    var available = FormatSections(sections);
+                    var message = $"Course section with id {selector.Id.Value} was not found. Available sections: {available}.";
+                    blockers.Add(new ApplyBlocker(Kind: ApplyBlockerKind.SectionNotFound, Message: message));
+                    return OptionalPlannedSection.Null;
+                }
+            case MoodleSectionSelectorKind.Name:
+                {
+                    var matches = sections
+                        .Where(section => CourseSectionNames.Equal(first: section.Name, second: selector.Name))
+                        .ToArray();
+                    if (matches.Length == 1)
+                    {
+                        return ToPlannedSection(matches[0]);
+                    }
+                    if (matches.Length == 0)
+                    {
+                        var available = FormatSections(sections);
+                        var message = $"Course section named '{selector.Name}' was not found. Available sections: {available}.";
+                        blockers.Add(new ApplyBlocker(Kind: ApplyBlockerKind.SectionNotFound, Message: message));
+                        return OptionalPlannedSection.Null;
+                    }
+                    var matching = FormatSections(matches);
+                    var ambiguousMessage =
+                        $"Multiple course sections match name '{selector.Name}': {matching}. Select one by number (--section) or id (--section-id).";
+                    blockers.Add(new ApplyBlocker(Kind: ApplyBlockerKind.AmbiguousSectionName, Message: ambiguousMessage));
+                    return OptionalPlannedSection.Null;
+                }
+            default:
+                throw new UnreachableException();
+        }
+    }
+
+    private static PlannedSection ToPlannedSection(ExistingSection section)
+    {
+        return new PlannedSection(
+            Number: section.Number,
+            Id: section.Id,
+            Name: CourseSectionNames.Normalize(section.Name));
+    }
+
+    private static string FormatSections(IReadOnlyList<ExistingSection> sections)
+    {
+        var shown = sections
+            .Take(MaximumListedSections)
+            .Select(section => ToPlannedSection(section).Describe());
+        var list = string.Join(separator: ", ", values: shown);
+        if (sections.Count > MaximumListedSections)
+        {
+            var remaining = sections.Count - MaximumListedSections;
+            return string.Create(CultureInfo.InvariantCulture, $"{list}, and {remaining} more");
+        }
+        return list;
     }
 }
 

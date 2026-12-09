@@ -113,12 +113,22 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
     {
         ValidateAndClaimPlanForApply(plan, cancellationToken);
         var request = plan.Request;
+        Debug.Assert(plan.Section.HasValue, "A ready ApplyPlan must have a resolved course section.");
+        var plannedSection = plan.Section.ValueOrThrow;
+        if (plannedSection.Id.HasValue)
+        {
+            await VerifyPlannedSectionLiveAsync(request.CourseId, plannedSection, cancellationToken);
+        }
         var resolved = await ImportAndResolveAsync(plan, cancellationToken);
+        if (plannedSection.Id.HasValue && plan.ImportCount > 0)
+        {
+            await VerifyPlannedSectionLiveAsync(request.CourseId, plannedSection, cancellationToken);
+        }
         var createdQuiz = await RunStepAsync(
             MoodleApplyStep.CreateQuiz,
             () => new QuizSettingsPage(_session).CreateAsync(
                 course: request.CourseId,
-                section: request.Section,
+                section: plannedSection.Number,
                 title: plan.QuizTitle,
                 settings: request.Settings),
             cancellationToken);
@@ -169,6 +179,47 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         {
             throw new InvalidOperationException(
                 "This ApplyPlan has already been applied. Create a new plan with PlanAsync before applying again.");
+        }
+    }
+
+    private Task VerifyPlannedSectionLiveAsync(
+        MoodleCourseId courseId,
+        PlannedSection plannedSection,
+        CancellationToken cancellationToken)
+    {
+        return RunStepAsync(
+            MoodleApplyStep.ReadSections,
+            async () =>
+            {
+                var currentSections = await new CoursePage(_session).ReadSectionsAsync(courseId, cancellationToken);
+                VerifyPlannedSection(planned: plannedSection, currentSections: currentSections);
+            },
+            cancellationToken);
+    }
+
+    internal static void VerifyPlannedSection(
+        PlannedSection planned,
+        IReadOnlyList<ExistingSection> currentSections)
+    {
+        if (!planned.Id.HasValue)
+        {
+            return;
+        }
+        var targetId = planned.Id.ValueOrThrow;
+        var current = currentSections.FirstOrDefault(section => section.Id == targetId);
+        if (current is null)
+        {
+            var detail = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Planned section id {targetId.Value} (was section {planned.Number.Value}) no longer exists in the course.");
+            throw new MoodleAutomationException(MoodleProblem.SectionChanged, detail: detail);
+        }
+        if (current.Number != planned.Number)
+        {
+            var detail = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Planned section id {targetId.Value} moved from section {planned.Number.Value} to section {current.Number.Value}.");
+            throw new MoodleAutomationException(MoodleProblem.SectionChanged, detail: detail);
         }
     }
 
@@ -225,11 +276,16 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             MoodleApplyStep.ReadQuizzes,
             () => ReadQuizzesAsync(request.CourseId, targets.QuizTitle, cancellationToken),
             cancellationToken);
+        var sections = await RunStepAsync(
+            MoodleApplyStep.ReadSections,
+            () => new CoursePage(_session).ReadSectionsAsync(request.CourseId, cancellationToken),
+            cancellationToken);
         return new PreflightSnapshot(
             Course: categories.Course,
             Categories: categories.Categories,
             Questions: questions,
-            Quizzes: quizzes);
+            Quizzes: quizzes,
+            Sections: sections);
     }
 
     /// <summary>Only categories that the apply targets are read; questions elsewhere cannot conflict.</summary>

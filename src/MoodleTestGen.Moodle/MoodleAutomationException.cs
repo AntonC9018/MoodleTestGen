@@ -23,6 +23,7 @@ public enum MoodleProblem
     QuizVisibilityUnavailable,
     QuestionNotOffered,
     SlotCountMismatch,
+    SectionChanged,
 }
 
 /// <summary>Moodle showed something the automation cannot continue from.</summary>
@@ -53,6 +54,7 @@ public sealed class MoodleAutomationException(MoodleProblem problem, string deta
             .Set(MoodleProblem.ImportIncomplete, "The import finished, but not every planned question is in the bank.")
             .Set(MoodleProblem.QuizFormRejected, "Moodle rejected the quiz settings form.")
             .Set(MoodleProblem.QuizVisibilityUnavailable, "Cannot hide the new Moodle Quiz before populating it.")
+            .Set(MoodleProblem.SectionChanged, "The planned course section changed after preflight.")
             .Set(MoodleProblem.QuestionNotOffered, "A planned question is missing from the quiz's question bank dialog.")
             .Set(MoodleProblem.SlotCountMismatch, "The Moodle Quiz does not have the expected number of questions.")
             .Build();

@@ -58,6 +58,8 @@ internal static class MoodleUrls
 
     public static string QuizIndex(MoodleCourseId course) => Format($"mod/quiz/index.php?id={course.Value}");
 
+    public static string CourseView(MoodleCourseId course) => Format($"course/view.php?id={course.Value}");
+
     public static string NewQuiz(MoodleCourseId course, MoodleCourseSection section)
     {
         return Format($"course/modedit.php?add=quiz&course={course.Value}&section={section.Value}&return=0&sr=0");

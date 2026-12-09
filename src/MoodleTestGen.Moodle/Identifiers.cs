@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Anton.Utilities.Wrappers;
 
 namespace MoodleTestGen.Moodle;
@@ -163,4 +165,145 @@ public readonly partial record struct MoodleCourseSection(int Value)
         }
         return value;
     }
+}
+
+/// <summary>The database id of a Moodle course section (<c>course_sections.id</c>, e.g. <c>course/section.php?id=</c>).</summary>
+[Wrapper(OptionalType = typeof(OptionalMoodleSectionId))]
+public readonly partial record struct MoodleSectionId(int Value)
+{
+    public int Value { get; } = Validate(Value);
+
+    private static int Validate(int value)
+    {
+        if (value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "Moodle section ids are positive.");
+        }
+        return value;
+    }
+}
+
+public readonly partial record struct OptionalMoodleSectionId;
+
+/// <summary>How a <see cref="MoodleSectionSelector"/> identifies a target course section.</summary>
+public enum MoodleSectionSelectorKind
+{
+    Number,
+    Id,
+    Name,
+}
+
+/// <summary>
+/// Selects the course section that receives a new Moodle Quiz, by 0-based section number,
+/// database section id (<c>course_sections.id</c>), or rendered section name.
+/// </summary>
+public readonly record struct MoodleSectionSelector
+{
+    private readonly int _numberOrId;
+    private readonly string? _name;
+
+    private MoodleSectionSelector(MoodleSectionSelectorKind kind, int numberOrId, string? name)
+    {
+        Kind = kind;
+        _numberOrId = numberOrId;
+        _name = name;
+    }
+
+    public MoodleSectionSelectorKind Kind { get; }
+
+    public MoodleCourseSection Number
+    {
+        get
+        {
+            if (Kind != MoodleSectionSelectorKind.Number)
+            {
+                throw new InvalidOperationException("This section selector does not select by section number.");
+            }
+            return new MoodleCourseSection(_numberOrId);
+        }
+    }
+
+    public MoodleSectionId Id
+    {
+        get
+        {
+            if (Kind != MoodleSectionSelectorKind.Id)
+            {
+                throw new InvalidOperationException("This section selector does not select by section id.");
+            }
+            return new MoodleSectionId(_numberOrId);
+        }
+    }
+
+    public string Name
+    {
+        get
+        {
+            if (Kind != MoodleSectionSelectorKind.Name)
+            {
+                throw new InvalidOperationException("This section selector does not select by section name.");
+            }
+            Debug.Assert(_name is not null, "A Name section selector must store a non-null section name.");
+            return _name;
+        }
+    }
+
+    /// <summary>Section 0, the top section of the course page.</summary>
+    public static MoodleSectionSelector Default => ByNumber(new MoodleCourseSection(0));
+
+    public static MoodleSectionSelector ByNumber(MoodleCourseSection number)
+    {
+        return new(kind: MoodleSectionSelectorKind.Number, numberOrId: number.Value, name: null);
+    }
+
+    public static MoodleSectionSelector ById(MoodleSectionId id)
+    {
+        return new(kind: MoodleSectionSelectorKind.Id, numberOrId: id.Value, name: null);
+    }
+
+    public static MoodleSectionSelector ByName(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        var normalized = CourseSectionNames.Normalize(name);
+        return new(kind: MoodleSectionSelectorKind.Name, numberOrId: 0, name: normalized);
+    }
+
+    public static implicit operator MoodleSectionSelector(MoodleCourseSection number) => ByNumber(number);
+
+    public static implicit operator MoodleSectionSelector(MoodleSectionId id) => ById(id);
+
+    public string Describe()
+    {
+        return Kind switch
+        {
+            MoodleSectionSelectorKind.Number => string.Create(CultureInfo.InvariantCulture, $"section {Number.Value}"),
+            MoodleSectionSelectorKind.Id => string.Create(CultureInfo.InvariantCulture, $"section id {Id.Value}"),
+            MoodleSectionSelectorKind.Name => $"section named '{Name}'",
+            _ => throw new UnreachableException(),
+        };
+    }
+}
+
+internal static partial class CourseSectionNames
+{
+    /// <summary>Trims and collapses runs of whitespace to a single space.</summary>
+    public static string Normalize(string value)
+    {
+        var collapsed = WhitespaceRunPattern().Replace(input: value, replacement: " ");
+        return collapsed.Trim();
+    }
+
+    /// <summary>Section names match case-insensitively after whitespace normalization.</summary>
+    public static bool Equal(string first, string second)
+    {
+        var normalizedFirst = Normalize(first);
+        var normalizedSecond = Normalize(second);
+        return string.Equals(normalizedFirst, normalizedSecond, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex WhitespaceRunPattern();
 }
