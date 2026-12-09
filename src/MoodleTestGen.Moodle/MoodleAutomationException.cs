@@ -24,6 +24,9 @@ public enum MoodleProblem
     QuestionNotOffered,
     SlotCountMismatch,
     SectionChanged,
+    QuestionBankChanged,
+    QuestionBankNotFound,
+    AmbiguousQuestionBank,
 }
 
 /// <summary>Moodle showed something the automation cannot continue from.</summary>
@@ -44,7 +47,7 @@ public sealed class MoodleAutomationException(MoodleProblem problem, string deta
             .Set(MoodleProblem.MoodleError, "Moodle reported an error.")
             .Set(MoodleProblem.UnexpectedPage, "Moodle showed a different page than expected.")
             .Set(MoodleProblem.CourseMismatch, "The course does not exist or the user cannot manage its question bank.")
-            .Set(MoodleProblem.UnrecognizedPage, "The page layout is not one of the supported Moodle versions (4.1 to 4.5).")
+            .Set(MoodleProblem.UnrecognizedPage, "The page layout is not one of the supported Moodle versions (4.1 to 5.0).")
             .Set(MoodleProblem.TooManyQuestions, "A question bank category has more questions than fit on one page.")
             .Set(
                 MoodleProblem.QuestionNameColumnMissing,
@@ -55,6 +58,9 @@ public sealed class MoodleAutomationException(MoodleProblem problem, string deta
             .Set(MoodleProblem.QuizFormRejected, "Moodle rejected the quiz settings form.")
             .Set(MoodleProblem.QuizVisibilityUnavailable, "Cannot hide the new Moodle Quiz before populating it.")
             .Set(MoodleProblem.SectionChanged, "The planned course section changed after preflight.")
+            .Set(MoodleProblem.QuestionBankChanged, "The planned Question Bank changed after preflight.")
+            .Set(MoodleProblem.QuestionBankNotFound, "The newly created Question Bank could not be found.")
+            .Set(MoodleProblem.AmbiguousQuestionBank, "Multiple shared Question Banks match the requested name.")
             .Set(MoodleProblem.QuestionNotOffered, "A planned question is missing from the quiz's question bank dialog.")
             .Set(MoodleProblem.SlotCountMismatch, "The Moodle Quiz does not have the expected number of questions.")
             .Build();

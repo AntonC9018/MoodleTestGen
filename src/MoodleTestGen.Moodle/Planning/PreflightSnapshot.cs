@@ -1,5 +1,18 @@
 namespace MoodleTestGen.Moodle;
 
+/// <summary>How the Moodle site organizes course Question Banks.</summary>
+public enum QuestionBankMode
+{
+    /// <summary>Moodle 4.1–4.5: a single course-level Question Bank.</summary>
+    Course,
+
+    /// <summary>Moodle 5.0+: shared <c>mod_qbank</c> Question Bank activities.</summary>
+    SharedModule,
+}
+
+/// <summary>A shared <c>mod_qbank</c> Question Bank activity listed on <c>question/banks.php</c>.</summary>
+public sealed record ExistingQuestionBank(MoodleCourseModuleId Id, string Name);
+
 /// <summary>Read-only facts gathered from live Moodle before planning an apply.</summary>
 public sealed record PreflightSnapshot(
     MoodleCourse Course,
@@ -8,31 +21,17 @@ public sealed record PreflightSnapshot(
     IReadOnlyList<ExistingQuiz> Quizzes,
     IReadOnlyList<ExistingSection> Sections)
 {
-    public PreflightSnapshot(
-        MoodleCourse Course,
-        IReadOnlyList<ExistingCategory> Categories,
-        IReadOnlyList<ExistingQuestion> Questions,
-        IReadOnlyList<ExistingQuiz> Quizzes)
-        : this(
-            Course: Course,
-            Categories: Categories,
-            Questions: Questions,
-            Quizzes: Quizzes,
-            Sections: [])
-    {
-    }
+    /// <summary>Whether the site uses the course Question Bank (4.1–4.5) or shared <c>mod_qbank</c> modules (5.0+).</summary>
+    public QuestionBankMode QuestionBankMode { get; init; } = QuestionBankMode.Course;
 
-    public void Deconstruct(
-        out MoodleCourse Course,
-        out IReadOnlyList<ExistingCategory> Categories,
-        out IReadOnlyList<ExistingQuestion> Questions,
-        out IReadOnlyList<ExistingQuiz> Quizzes)
-    {
-        Course = this.Course;
-        Categories = this.Categories;
-        Questions = this.Questions;
-        Quizzes = this.Quizzes;
-    }
+    /// <summary>Shared <c>mod_qbank</c> banks read from <c>question/banks.php</c>; empty on Moodle 4.x.</summary>
+    public IReadOnlyList<ExistingQuestionBank> QuestionBanks { get; init; } = [];
+
+    /// <summary>
+    /// The shared <c>mod_qbank</c> whose categories and questions were read during preflight,
+    /// or <see cref="OptionalMoodleCourseModuleId.Null"/> on Moodle 4.x or when creating/unresolved.
+    /// </summary>
+    public OptionalMoodleCourseModuleId InspectedQuestionBank { get; init; } = OptionalMoodleCourseModuleId.Null;
 }
 
 public sealed record MoodleCourse(MoodleCourseId Id, MoodleContextId Context);
@@ -41,8 +40,10 @@ public sealed record MoodleCourse(MoodleCourseId Id, MoodleContextId Context);
 public sealed record ExistingSection(MoodleCourseSection Number, MoodleSectionId Id, string Name);
 
 /// <summary>
-/// A Question Bank Category in the course context. <see cref="Path"/> is relative to the course's
-/// hidden "top" category, matching <see cref="FullCategoryPath"/> in Moodle XML.
+/// A Question Bank Category in the active Question Bank context (the course context under
+/// <see cref="QuestionBankMode.Course"/> or the inspected shared <c>mod_qbank</c> module context
+/// under <see cref="QuestionBankMode.SharedModule"/>). <see cref="Path"/> is relative to that
+/// bank's hidden "top" category, matching <see cref="FullCategoryPath"/> in Moodle XML.
 /// </summary>
 public sealed record ExistingCategory(MoodleCategoryRef Ref, FullCategoryPath Path);
 

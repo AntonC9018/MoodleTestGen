@@ -6,7 +6,7 @@ using Anton.Utilities.Wrappers;
 namespace MoodleTestGen.Moodle;
 
 /// <summary>The database id of a Moodle course (<c>course/view.php?id=</c>).</summary>
-[Wrapper]
+[Wrapper(OptionalType = typeof(OptionalMoodleCourseId))]
 public readonly partial record struct MoodleCourseId(int Value)
 {
     public int Value { get; } = Validate(Value);
@@ -23,6 +23,8 @@ public readonly partial record struct MoodleCourseId(int Value)
         return value;
     }
 }
+
+public readonly partial record struct OptionalMoodleCourseId;
 
 /// <summary>The database id of a Moodle context.</summary>
 [Wrapper(OptionalType = typeof(OptionalMoodleContextId))]
@@ -86,7 +88,7 @@ public readonly partial record struct MoodleQuestionId(int Value)
 public readonly partial record struct OptionalMoodleQuestionId;
 
 /// <summary>The course module id of an activity (<c>mod/quiz/view.php?id=</c>).</summary>
-[Wrapper]
+[Wrapper(OptionalType = typeof(OptionalMoodleCourseModuleId))]
 public readonly partial record struct MoodleCourseModuleId(int Value)
 {
     public int Value { get; } = Validate(Value);
@@ -101,6 +103,96 @@ public readonly partial record struct MoodleCourseModuleId(int Value)
                 message: "Moodle course module ids are positive.");
         }
         return value;
+    }
+}
+
+public readonly partial record struct OptionalMoodleCourseModuleId;
+
+/// <summary>Whether a Question Bank lives in the course context (Moodle 4.1–4.5) or a shared <c>mod_qbank</c> module (Moodle 5.0+).</summary>
+public enum QuestionBankLocationKind
+{
+    Course,
+    Module,
+}
+
+/// <summary>
+/// Identifies a Question Bank and its Moodle context: either the course bank (<c>courseid</c>,
+/// Moodle 4.1–4.5) or a shared <c>mod_qbank</c> activity (<c>cmid</c>, Moodle 5.0+).
+/// </summary>
+public readonly record struct QuestionBankLocation
+{
+    private readonly QuestionBankLocationKind _kind;
+    private readonly int _id;
+    private readonly MoodleContextId _context;
+
+    private QuestionBankLocation(QuestionBankLocationKind kind, int id, MoodleContextId context)
+    {
+        _kind = kind;
+        _id = id;
+        _context = context;
+    }
+
+    public QuestionBankLocationKind Kind
+    {
+        get
+        {
+            ThrowIfUninitialized();
+            return _kind;
+        }
+    }
+
+    public MoodleContextId Context
+    {
+        get
+        {
+            ThrowIfUninitialized();
+            return _context;
+        }
+    }
+
+    public MoodleCourseId CourseId
+    {
+        get
+        {
+            ThrowIfUninitialized();
+            if (_kind != QuestionBankLocationKind.Course)
+            {
+                throw new InvalidOperationException("This question bank location refers to a module bank, not a course bank.");
+            }
+            return new MoodleCourseId(_id);
+        }
+    }
+
+    public MoodleCourseModuleId ModuleId
+    {
+        get
+        {
+            ThrowIfUninitialized();
+            if (_kind != QuestionBankLocationKind.Module)
+            {
+                throw new InvalidOperationException("This question bank location refers to a course bank, not a module bank.");
+            }
+            return new MoodleCourseModuleId(_id);
+        }
+    }
+
+    public static QuestionBankLocation ForCourse(MoodleCourseId courseId, MoodleContextId contextId)
+    {
+        return new(kind: QuestionBankLocationKind.Course, id: courseId.Value, context: contextId);
+    }
+
+    public static QuestionBankLocation ForModule(MoodleCourseModuleId moduleId, MoodleContextId contextId)
+    {
+        return new(kind: QuestionBankLocationKind.Module, id: moduleId.Value, context: contextId);
+    }
+
+    private void ThrowIfUninitialized()
+    {
+        if (_id == 0)
+        {
+            throw new InvalidOperationException(
+                "QuestionBankLocation is uninitialized. Construct it via ForCourse or ForModule.");
+        }
     }
 }
 
@@ -306,4 +398,66 @@ internal static partial class CourseSectionNames
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespaceRunPattern();
+}
+
+internal static class QuestionBankNames
+{
+    /// <summary>
+    /// Matches Moodle's <c>core_question\local\bank\question_bank_helper::BANK_NAME_MAX_LENGTH</c>.
+    /// Checked against <see cref="string.Length"/> (UTF-16 code units) because Moodle's QuickForm
+    /// client-side <c>maxlength</c> rule (<c>HTML_QuickForm_Rule_Range</c>) tests JS <c>.length &gt; 255</c>
+    /// before form submission, which is at least as strict as PHP <c>core_text::strlen</c>.
+    /// </summary>
+    public const int MaxLength = 255;
+
+    public static StringComparer Comparer => StringComparer.OrdinalIgnoreCase;
+
+    /// <summary>Trims and collapses runs of whitespace to a single space.</summary>
+    public static string Normalize(string value) => CourseSectionNames.Normalize(value);
+
+    /// <summary>Shared Question Bank names match case-insensitively after whitespace normalization.</summary>
+    public static bool Equal(string first, string second) => CourseSectionNames.Equal(first: first, second: second);
+
+    /// <summary>
+    /// Moodle's <c>mod_qbank</c> form saves names with <c>PARAM_TEXT</c> and renders them via
+    /// <c>format_string</c>, which strips HTML tags (<c>&lt;...&gt;</c>) and rewrites <c>{mlang}</c>
+    /// filter blocks so the created bank would not match the requested name on read-back.
+    /// </summary>
+    public static bool ContainsUnsupportedMarkup(string value)
+    {
+        if (value.Contains('<', StringComparison.Ordinal))
+        {
+            return true;
+        }
+        if (value.Contains('>', StringComparison.Ordinal))
+        {
+            return true;
+        }
+        if (value.Contains("{mlang", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return false;
+    }
+}
+
+/// <summary>Normalized, case-insensitive lookup key for a shared Question Bank name.</summary>
+internal readonly record struct QuestionBankNameKey(string Normalized)
+{
+    public static QuestionBankNameKey Empty { get; } = new("");
+
+    public static QuestionBankNameKey From(string name)
+    {
+        return new QuestionBankNameKey(QuestionBankNames.Normalize(name));
+    }
+
+    public bool Equals(QuestionBankNameKey other)
+    {
+        return QuestionBankNames.Comparer.Equals(Normalized, other.Normalized);
+    }
+
+    public override int GetHashCode()
+    {
+        return QuestionBankNames.Comparer.GetHashCode(Normalized);
+    }
 }

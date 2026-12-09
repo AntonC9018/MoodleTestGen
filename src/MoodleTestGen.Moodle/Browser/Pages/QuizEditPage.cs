@@ -46,39 +46,103 @@ internal sealed class QuizEditPage(MoodleBrowserSession session)
         return addMenus == 0;
     }
 
+    internal const string SelectCategoryOptionScript = """
+        (select, categoryId) => {
+            const target = String(categoryId);
+            const options = Array.from(select.options);
+            const match = options.find(option => option.value === target);
+            if (!match) {
+                return false;
+            }
+            for (const option of options) {
+                option.selected = option === match;
+            }
+            select.value = target;
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            return true;
+        }
+        """;
+
+    internal const string FilterConditionMatchesCategoryScript = """
+        ([selector, categoryId]) => {
+            const element = document.querySelector(selector);
+            if (!element) {
+                return false;
+            }
+            const raw = element.dataset?.filtercondition;
+            if (!raw) {
+                return false;
+            }
+            try {
+                const parsed = JSON.parse(raw);
+                const categoryFilter = parsed?.filter?.category;
+                const values = categoryFilter?.values;
+                if (!Array.isArray(values)) {
+                    return false;
+                }
+                const includeSub = categoryFilter?.filteroptions?.includesubcategories;
+                if (includeSub === true || includeSub === 1 || includeSub === '1') {
+                    return false;
+                }
+                return values.some(value => String(value) === String(categoryId));
+            } catch {
+                return false;
+            }
+        }
+        """;
+
     /// <summary>Adds the given questions of one category through the "from question bank" dialog.</summary>
     public async Task AddFromBankAsync(
         MoodleCourseModuleId quiz,
+        QuestionBankLocation bankLocation,
         MoodleCategoryRef category,
         IReadOnlyList<MoodleQuestionId> questions,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        await OpenAddMenuAsync(quiz, category);
-        await Page.Locator(Selectors.AddFromBank).ClickAsync();
-        await Page.Locator(Selectors.BankModalTable).WaitForAsync();
-        await session.WaitForIdleAsync();
+        var editUrl = BankEditUrl(quiz, bankLocation, category);
+        await OpenAddMenuAsync(editUrl, cancellationToken);
+        var addFromBank = Page.Locator(Selectors.AddFromBank);
+        await TaskCancellation.AwaitAsync(addFromBank.ClickAsync(), cancellationToken);
+        if (bankLocation.Kind == QuestionBankLocationKind.Module)
+        {
+            await SwitchModalBankAndSelectCategoryAsync(
+                bankId: bankLocation.ModuleId,
+                category: category,
+                readySelector: Selectors.BankModalForm,
+                cancellationToken: cancellationToken);
+            var showAll = Page.Locator(Selectors.ModalShowAll);
+            if (await TaskCancellation.AwaitAsync(showAll.CountAsync(), cancellationToken) > 0)
+            {
+                await TaskCancellation.AwaitAsync(showAll.First.ClickAsync(), cancellationToken);
+                await session.WaitForIdleAsync(cancellationToken);
+            }
+        }
+        var modalTable = Page.Locator(Selectors.BankModalTable);
+        await TaskCancellation.AwaitAsync(modalTable.WaitForAsync(), cancellationToken);
+        await session.WaitForIdleAsync(cancellationToken);
         foreach (var question in questions)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var checkbox = Page.Locator(Selectors.BankModalCheckbox(question.Value));
-            if (await checkbox.CountAsync() == 0)
+            if (await TaskCancellation.AwaitAsync(checkbox.CountAsync(), cancellationToken) == 0)
             {
                 var questionId = question.Value.ToString(CultureInfo.InvariantCulture);
                 throw new MoodleAutomationException(MoodleProblem.QuestionNotOffered, detail: questionId);
             }
-            await checkbox.CheckAsync();
+            await TaskCancellation.AwaitAsync(checkbox.CheckAsync(), cancellationToken);
         }
-        await session.SubmitAsync(Page.Locator(Selectors.BankModalAdd), MoodleSelectors.PageIds.QuizEdit);
+        await session.SubmitAsync(Page.Locator(Selectors.BankModalAdd), MoodleSelectors.PageIds.QuizEdit, cancellationToken);
     }
 
     /// <summary>
     /// Adds random questions drawn from one category, splitting counts across multiple dialog
-    /// submissions when needed. Moodle 4.3+ shows a filter-based dialog that starts from the
-    /// preselected category; 4.1 and 4.2 show a form with a category select.
+    /// submissions when needed. Moodle 4.3+ shows a filter-based dialog; 4.1 and 4.2 show a form
+    /// with a category select. Moodle 5.0+ switches to the target shared <c>mod_qbank</c> first.
     /// </summary>
     public async Task AddRandomAsync(
         MoodleCourseModuleId quiz,
+        QuestionBankLocation bankLocation,
         MoodleCategoryRef category,
         RandomQuestionCount count,
         CancellationToken cancellationToken = default)
@@ -86,38 +150,134 @@ internal sealed class QuizEditPage(MoodleBrowserSession session)
         foreach (var chunk in SplitRandomCount(count.Value))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await AddRandomChunkAsync(quiz, category, chunk);
+            await AddRandomChunkAsync(quiz, bankLocation, category, chunk, cancellationToken);
         }
     }
 
-    private async Task AddRandomChunkAsync(MoodleCourseModuleId quiz, MoodleCategoryRef category, int count)
+    private async Task AddRandomChunkAsync(
+        MoodleCourseModuleId quiz,
+        QuestionBankLocation bankLocation,
+        MoodleCategoryRef category,
+        int count,
+        CancellationToken cancellationToken)
     {
-        await OpenAddMenuAsync(quiz, category);
-        await Page.Locator(Selectors.AddRandom).ClickAsync();
+        var editUrl = BankEditUrl(quiz, bankLocation, category);
+        await OpenAddMenuAsync(editUrl, cancellationToken);
+        var addRandom = Page.Locator(Selectors.AddRandom);
+        await TaskCancellation.AwaitAsync(addRandom.ClickAsync(), cancellationToken);
+        if (bankLocation.Kind == QuestionBankLocationKind.Module)
+        {
+            await SwitchModalBankAndSelectCategoryAsync(
+                bankId: bankLocation.ModuleId,
+                category: category,
+                readySelector: Selectors.RandomCountDataFilter,
+                cancellationToken: cancellationToken);
+        }
         var countSelect = Page.Locator($"{Selectors.RandomCountDataFilter}, {Selectors.RandomCountClassic}");
-        await countSelect.First.WaitForAsync();
-        await session.WaitForIdleAsync();
+        await TaskCancellation.AwaitAsync(countSelect.First.WaitForAsync(), cancellationToken);
+        await session.WaitForIdleAsync(cancellationToken);
         var countValue = count.ToString(CultureInfo.InvariantCulture);
         var dataFilterCount = Page.Locator(Selectors.RandomCountDataFilter);
-        if (await dataFilterCount.CountAsync() > 0)
+        if (await TaskCancellation.AwaitAsync(dataFilterCount.CountAsync(), cancellationToken) > 0)
         {
-            await dataFilterCount.SelectOptionAsync(countValue);
+            await TaskCancellation.AwaitAsync(dataFilterCount.SelectOptionAsync(countValue), cancellationToken);
             await session.SubmitAsync(
                 Page.Locator(Selectors.RandomSubmitDataFilter),
-                MoodleSelectors.PageIds.QuizEdit);
+                MoodleSelectors.PageIds.QuizEdit,
+                cancellationToken);
             return;
         }
         var categorySelect = Page.Locator(Selectors.RandomCategoryClassic);
-        await categorySelect.SelectOptionAsync(category.ToQueryValue());
+        await TaskCancellation.AwaitAsync(categorySelect.SelectOptionAsync(category.ToQueryValue()), cancellationToken);
         var classicCount = Page.Locator(Selectors.RandomCountClassic);
-        await classicCount.SelectOptionAsync(countValue);
-        await session.SubmitAsync(Page.Locator(Selectors.RandomSubmitClassic), MoodleSelectors.PageIds.QuizEdit);
+        await TaskCancellation.AwaitAsync(classicCount.SelectOptionAsync(countValue), cancellationToken);
+        await session.SubmitAsync(Page.Locator(Selectors.RandomSubmitClassic), MoodleSelectors.PageIds.QuizEdit, cancellationToken);
     }
 
-    private async Task OpenAddMenuAsync(MoodleCourseModuleId quiz, MoodleCategoryRef category)
+    private static string BankEditUrl(
+        MoodleCourseModuleId quiz,
+        QuestionBankLocation bankLocation,
+        MoodleCategoryRef category)
     {
-        await session.GotoAsync(relativeUrl: MoodleUrls.QuizEdit(quiz, category), expectedPageId: MoodleSelectors.PageIds.QuizEdit);
-        await Page.Locator(Selectors.AddMenu).ClickAsync();
+        if (bankLocation.Kind == QuestionBankLocationKind.Course)
+        {
+            return MoodleUrls.QuizEdit(quiz, category);
+        }
+        return MoodleUrls.QuizEdit(quiz);
+    }
+
+    private async Task SwitchModalBankAndSelectCategoryAsync(
+        MoodleCourseModuleId bankId,
+        MoodleCategoryRef category,
+        string readySelector,
+        CancellationToken cancellationToken)
+    {
+        var switchButton = Page.Locator(Selectors.SwitchBankButton);
+        await TaskCancellation.AwaitAsync(switchButton.WaitForAsync(), cancellationToken);
+        await session.WaitForIdleAsync(cancellationToken);
+        await TaskCancellation.AwaitAsync(switchButton.ClickAsync(), cancellationToken);
+
+        var bankLink = Page.Locator(Selectors.SwitchBankLink(bankId.Value)).First;
+        await TaskCancellation.AwaitAsync(bankLink.WaitForAsync(), cancellationToken);
+        await session.WaitForIdleAsync(cancellationToken);
+        await TaskCancellation.AwaitAsync(bankLink.ClickAsync(), cancellationToken);
+
+        var detachOptions = new LocatorWaitForOptions
+        {
+            State = WaitForSelectorState.Detached,
+            Timeout = (float) session.Options.LongTimeout.TotalMilliseconds,
+        };
+        await TaskCancellation.AwaitAsync(bankLink.WaitForAsync(detachOptions), cancellationToken);
+
+        var readyElement = Page.Locator(readySelector);
+        await TaskCancellation.AwaitAsync(readyElement.WaitForAsync(), cancellationToken);
+        var attachedOptions = new LocatorWaitForOptions
+        {
+            State = WaitForSelectorState.Attached,
+            Timeout = (float) session.Options.LongTimeout.TotalMilliseconds,
+        };
+        var categorySelect = Page.Locator(Selectors.ModalCategoryFilterSelect);
+        await TaskCancellation.AwaitAsync(categorySelect.WaitForAsync(attachedOptions), cancellationToken);
+        await session.WaitForIdleAsync(cancellationToken);
+
+        var selected = await TaskCancellation.AwaitAsync(
+            categorySelect.EvaluateAsync<bool>(SelectCategoryOptionScript, category.Category.Value),
+            cancellationToken);
+        if (!selected)
+        {
+            throw new MoodleAutomationException(MoodleProblem.QuestionNotOffered, detail: category.ToQueryValue());
+        }
+
+        var includeSubcategories = Page.Locator(Selectors.ModalIncludeSubcategories);
+        if (await TaskCancellation.AwaitAsync(includeSubcategories.CountAsync(), cancellationToken) > 0)
+        {
+            await TaskCancellation.AwaitAsync(includeSubcategories.UncheckAsync(), cancellationToken);
+        }
+
+        var applyFilters = Page.Locator(Selectors.ModalApplyFilters);
+        await TaskCancellation.AwaitAsync(applyFilters.ClickAsync(), cancellationToken);
+        await session.WaitForIdleAsync(cancellationToken);
+
+        var waitOptions = new PageWaitForFunctionOptions
+        {
+            Timeout = (float) session.Options.LongTimeout.TotalMilliseconds,
+            PollingInterval = 50,
+        };
+        var waitArgs = new object[] { Selectors.RandomFilterCondition, category.Category.Value };
+        await TaskCancellation.AwaitAsync(
+            Page.WaitForFunctionAsync(FilterConditionMatchesCategoryScript, arg: waitArgs, options: waitOptions),
+            cancellationToken);
+        await session.WaitForIdleAsync(cancellationToken);
+    }
+
+    private async Task OpenAddMenuAsync(string editUrl, CancellationToken cancellationToken)
+    {
+        await session.GotoAsync(
+            relativeUrl: editUrl,
+            expectedPageId: MoodleSelectors.PageIds.QuizEdit,
+            cancellationToken: cancellationToken);
+        var addMenu = Page.Locator(Selectors.AddMenu);
+        await TaskCancellation.AwaitAsync(addMenu.ClickAsync(), cancellationToken);
     }
 
     public async Task<QuizSlotCounts> CountSlotsAsync(MoodleCourseModuleId quiz)

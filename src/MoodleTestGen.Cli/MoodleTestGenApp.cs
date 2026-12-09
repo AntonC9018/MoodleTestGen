@@ -12,15 +12,28 @@ public sealed class MoodleTestGenApp
 {
     private readonly string[] _args;
     private readonly List<RegisteredQuiz> _quizzes = new();
+    private readonly List<Action<MoodleApplyBuilder>> _moodleConfigurators = new();
     private readonly List<Action<PrintExamPipelineBuilder>> _printConfigurators = new();
     private readonly IConfiguration _configuration;
     private readonly string? _printTemplateOverride;
+    private readonly string? _moodleBaseUrlOverride;
+    private readonly string? _moodleUsernameOverride;
+    private readonly string? _moodleStorageStatePathOverride;
 
-    private MoodleTestGenApp(string[] args, IConfiguration configuration, string? printTemplateOverride)
+    private MoodleTestGenApp(
+        string[] args,
+        IConfiguration configuration,
+        string? printTemplateOverride,
+        string? moodleBaseUrlOverride,
+        string? moodleUsernameOverride,
+        string? moodleStorageStatePathOverride)
     {
         _args = args;
         _configuration = configuration;
         _printTemplateOverride = printTemplateOverride;
+        _moodleBaseUrlOverride = moodleBaseUrlOverride;
+        _moodleUsernameOverride = moodleUsernameOverride;
+        _moodleStorageStatePathOverride = moodleStorageStatePathOverride;
     }
 
     public static MoodleTestGenApp CreateBuilder(
@@ -29,11 +42,43 @@ public sealed class MoodleTestGenApp
         string? contentRoot = null,
         IDictionary<string, string?>? environment = null)
     {
-        var root = contentRoot ?? Directory.GetCurrentDirectory();
+        return CreateBuilder(
+            args: args,
+            driverAssembly: driverAssembly,
+            contentRoot: contentRoot,
+            environment: environment,
+            currentDirectory: Directory.GetCurrentDirectory(),
+            baseDirectory: AppContext.BaseDirectory);
+    }
+
+    internal static MoodleTestGenApp CreateBuilder(
+        string[] args,
+        Assembly? driverAssembly,
+        string? contentRoot,
+        IDictionary<string, string?>? environment,
+        string currentDirectory,
+        string baseDirectory)
+    {
         var builder = new ConfigurationBuilder();
-        builder.SetBasePath(root);
-        builder.AddJsonFile("appsettings.json", optional: true);
-        builder.AddJsonFile("appsettings.Local.json", optional: true);
+        if (contentRoot is not null)
+        {
+            builder.SetBasePath(contentRoot);
+            builder.AddJsonFile("appsettings.json", optional: true);
+            builder.AddJsonFile("appsettings.Local.json", optional: true);
+        }
+        else
+        {
+            var normalizedBase = NormalizeDirectoryPath(baseDirectory);
+            var normalizedCurrent = NormalizeDirectoryPath(currentDirectory);
+            AddAppSettingsFromDirectory(builder, normalizedBase);
+            var pathComparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            if (!string.Equals(normalizedBase, normalizedCurrent, pathComparison))
+            {
+                AddAppSettingsFromDirectory(builder, normalizedCurrent);
+            }
+        }
         var assembly = driverAssembly ?? Assembly.GetEntryAssembly() ?? typeof(MoodleTestGenApp).Assembly;
         builder.AddUserSecrets(assembly, optional: true);
         builder.AddEnvironmentVariables(prefix: "MOODLETESTGEN__");
@@ -48,43 +93,65 @@ public sealed class MoodleTestGenApp
             && !string.IsNullOrWhiteSpace(printTemplateFlag)
                 ? printTemplateFlag
                 : null;
-        return new MoodleTestGenApp(args, configuration, printTemplateOverride);
+        var moodleBaseUrlOverride = flagValues.TryGetValue("Moodle:BaseUrl", out var moodleBaseUrlFlag)
+            ? moodleBaseUrlFlag ?? ""
+            : null;
+        var moodleUsernameOverride = flagValues.TryGetValue("Moodle:Username", out var moodleUsernameFlag)
+            ? moodleUsernameFlag ?? ""
+            : null;
+        var moodleStorageStatePathOverride = flagValues.TryGetValue("Moodle:StorageStatePath", out var moodleStorageStateFlag)
+            ? moodleStorageStateFlag ?? ""
+            : null;
+        return new MoodleTestGenApp(
+            args: args,
+            configuration: configuration,
+            printTemplateOverride: printTemplateOverride,
+            moodleBaseUrlOverride: moodleBaseUrlOverride,
+            moodleUsernameOverride: moodleUsernameOverride,
+            moodleStorageStatePathOverride: moodleStorageStatePathOverride);
+    }
+
+    private static string NormalizeDirectoryPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        return Path.TrimEndingDirectorySeparator(full);
+    }
+
+    private static void AddAppSettingsFromDirectory(ConfigurationBuilder builder, string directory)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return;
+        }
+        builder.AddJsonFile(
+            path: Path.Combine(path1: directory, path2: "appsettings.json"),
+            optional: true);
+        builder.AddJsonFile(
+            path: Path.Combine(path1: directory, path2: "appsettings.Local.json"),
+            optional: true);
+    }
+
+    /// <summary>Registers app-wide configuration applied to <c>moodle apply</c> for every quiz.</summary>
+    public MoodleTestGenApp ConfigureMoodle(Action<MoodleApplyBuilder> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        _moodleConfigurators.Add(configure);
+        return this;
     }
 
     /// <summary>Registers app-wide configuration applied to the <c>print</c> pipeline for every quiz.</summary>
     public MoodleTestGenApp ConfigurePrint(Action<PrintExamPipelineBuilder> configure)
     {
+        ArgumentNullException.ThrowIfNull(configure);
         _printConfigurators.Add(configure);
         return this;
     }
 
-    public MoodleTestGenApp AddQuiz(string name, Action<QuizBuilder> configure)
-    {
-        return AddQuiz(
-            name: name,
-            configure: configure,
-            moodleSettings: null,
-            configurePrint: null);
-    }
-
-    /// <summary>Registers a quiz together with the settings <c>moodle apply</c> gives the Moodle Quiz.</summary>
-    public MoodleTestGenApp AddQuiz(string name, Action<QuizBuilder> configure, MoodleQuizSettings moodleSettings)
-    {
-        return AddQuiz(
-            name: name,
-            configure: configure,
-            moodleSettings: moodleSettings,
-            configurePrint: null);
-    }
-
-    /// <summary>Registers a quiz with optional Moodle settings and per-quiz <c>print</c> pipeline configuration.</summary>
-    public MoodleTestGenApp AddQuiz(
-        string name,
-        Action<QuizBuilder> configure,
-        MoodleQuizSettings? moodleSettings = null,
-        Action<PrintExamPipelineBuilder>? configurePrint = null)
+    /// <summary>Registers a quiz and returns a builder for per-quiz Moodle and print configuration.</summary>
+    public QuizRegistrationBuilder AddQuiz(string name, Action<QuizBuilder> configure)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(configure);
         if (!QuizName.IsValid(name))
         {
             throw new ArgumentException("Quiz name must be a valid file name without path separators.", nameof(name));
@@ -96,13 +163,16 @@ public sealed class MoodleTestGenApp
         var builder = new QuizBuilder();
         configure(builder);
         var quiz = builder.Build(name);
-        var resolvedMoodleSettings = moodleSettings ?? new MoodleQuizSettings();
+        var moodleConfigurators = new List<Action<MoodleApplyBuilder>>();
+        var printConfigurators = new List<Action<PrintExamPipelineBuilder>>();
         _quizzes.Add(new RegisteredQuiz(
             Name: name,
             Quiz: quiz,
-            MoodleSettings: resolvedMoodleSettings,
-            ConfigurePrint: configurePrint));
-        return this;
+            MoodleConfigurators: moodleConfigurators,
+            PrintConfigurators: printConfigurators));
+        return new QuizRegistrationBuilder(
+            moodleConfigurators: moodleConfigurators,
+            printConfigurators: printConfigurators);
     }
 
     public IConfiguration Configuration => _configuration;
@@ -115,31 +185,42 @@ public sealed class MoodleTestGenApp
         return Task.FromResult(exitCode);
     }
 
-    public AppRunner<Commands> CreateRunner()
+    internal AppState CreateAppState()
     {
         var quizDictionary = _quizzes.ToDictionary(
             keySelector: quiz => quiz.Name,
             elementSelector: quiz => quiz.Quiz,
             comparer: StringComparer.OrdinalIgnoreCase);
-        var moodleSettings = _quizzes.ToDictionary(
-            keySelector: quiz => quiz.Name,
-            elementSelector: quiz => quiz.MoodleSettings,
-            comparer: StringComparer.OrdinalIgnoreCase);
-        var quizPrintConfigurators = _quizzes
-            .Where(quiz => quiz.ConfigurePrint is not null)
+        var quizMoodleConfigurators = _quizzes
+            .Where(quiz => quiz.MoodleConfigurators.Count > 0)
             .ToDictionary(
                 keySelector: quiz => quiz.Name,
-                elementSelector: quiz => quiz.ConfigurePrint!,
+                elementSelector: quiz => (IReadOnlyList<Action<MoodleApplyBuilder>>) quiz.MoodleConfigurators.ToArray(),
                 comparer: StringComparer.OrdinalIgnoreCase);
-        var state = new AppState(
+        var quizPrintConfigurators = _quizzes
+            .Where(quiz => quiz.PrintConfigurators.Count > 0)
+            .ToDictionary(
+                keySelector: quiz => quiz.Name,
+                elementSelector: quiz => (IReadOnlyList<Action<PrintExamPipelineBuilder>>) quiz.PrintConfigurators.ToArray(),
+                comparer: StringComparer.OrdinalIgnoreCase);
+        return new AppState(
             Quizzes: quizDictionary,
-            MoodleQuizSettings: moodleSettings,
             Configuration: _configuration)
         {
+            MoodleConfigurators = _moodleConfigurators.ToArray(),
+            QuizMoodleConfigurators = quizMoodleConfigurators,
             PrintConfigurators = _printConfigurators.ToArray(),
             QuizPrintConfigurators = quizPrintConfigurators,
             PrintTemplateOverride = _printTemplateOverride,
+            MoodleBaseUrlOverride = _moodleBaseUrlOverride,
+            MoodleUsernameOverride = _moodleUsernameOverride,
+            MoodleStorageStatePathOverride = _moodleStorageStatePathOverride,
         };
+    }
+
+    public AppRunner<Commands> CreateRunner()
+    {
+        var state = CreateAppState();
         var runner = new AppRunner<Commands>();
         runner.UseDependencyResolver(new AppStateResolver(state));
         return runner;
@@ -212,18 +293,23 @@ public sealed class MoodleTestGenApp
     private sealed record RegisteredQuiz(
         string Name,
         Quiz Quiz,
-        MoodleQuizSettings MoodleSettings,
-        Action<PrintExamPipelineBuilder>? ConfigurePrint);
+        List<Action<MoodleApplyBuilder>> MoodleConfigurators,
+        List<Action<PrintExamPipelineBuilder>> PrintConfigurators);
 
     public sealed record AppState(
         IReadOnlyDictionary<string, Quiz> Quizzes,
-        IReadOnlyDictionary<string, MoodleQuizSettings> MoodleQuizSettings,
         IConfiguration Configuration)
     {
+        public IReadOnlyList<Action<MoodleApplyBuilder>> MoodleConfigurators { get; init; } = [];
+        public IReadOnlyDictionary<string, IReadOnlyList<Action<MoodleApplyBuilder>>> QuizMoodleConfigurators { get; init; } =
+            new Dictionary<string, IReadOnlyList<Action<MoodleApplyBuilder>>>(StringComparer.OrdinalIgnoreCase);
         public IReadOnlyList<Action<PrintExamPipelineBuilder>> PrintConfigurators { get; init; } = [];
-        public IReadOnlyDictionary<string, Action<PrintExamPipelineBuilder>> QuizPrintConfigurators { get; init; } =
-            new Dictionary<string, Action<PrintExamPipelineBuilder>>(StringComparer.OrdinalIgnoreCase);
+        public IReadOnlyDictionary<string, IReadOnlyList<Action<PrintExamPipelineBuilder>>> QuizPrintConfigurators { get; init; } =
+            new Dictionary<string, IReadOnlyList<Action<PrintExamPipelineBuilder>>>(StringComparer.OrdinalIgnoreCase);
         public string? PrintTemplateOverride { get; init; }
+        public string? MoodleBaseUrlOverride { get; init; }
+        public string? MoodleUsernameOverride { get; init; }
+        public string? MoodleStorageStatePathOverride { get; init; }
     }
 
     private sealed class AppStateResolver(AppState state) : CommandDotNet.Builders.IDependencyResolver
@@ -387,9 +473,12 @@ public sealed class MoodleTestGenApp
                     {
                         configurePrint(pipelineBuilder);
                     }
-                    if (state.QuizPrintConfigurators.TryGetValue(quiz, out var configureQuizPrint))
+                    if (state.QuizPrintConfigurators.TryGetValue(quiz, out var quizPrintConfigurators))
                     {
-                        configureQuizPrint(pipelineBuilder);
+                        foreach (var configureQuizPrint in quizPrintConfigurators)
+                        {
+                            configureQuizPrint(pipelineBuilder);
+                        }
                     }
                     var explicitTemplate = cliTemplate ?? state.PrintTemplateOverride;
                     if (explicitTemplate is not null)
@@ -486,6 +575,7 @@ public sealed class MoodleSettings
     public int? Section { get; set; }
     public int? SectionId { get; set; }
     public string? SectionName { get; set; }
+    public string? QuestionBank { get; set; }
     public string? DiagnosticsDirectory { get; set; }
     public string? BrowserExecutablePath { get; set; }
 }

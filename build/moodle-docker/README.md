@@ -6,6 +6,7 @@ Throwaway Moodle sites for the `MoodleTestGen.Moodle.IntegrationTests`, built on
 
 | Version | Moodle tag | PHP | URL                     |
 | ------- | ---------- | --- | ----------------------- |
+| 5.0     | `v5.0.9`   | 8.3 | `http://127.0.0.1:8500` |
 | 4.5     | `v4.5.17`  | 8.3 | `http://127.0.0.1:8405` |
 | 4.1     | `v4.1.22`  | 8.1 | `http://127.0.0.1:8401` |
 

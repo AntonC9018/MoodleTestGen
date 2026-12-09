@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Text.Json;
 using Anton.Utilities;
 using MoodleTestGen.Cli;
 using MoodleTestGen.Moodle.Browser;
+using MoodleTestGen.Moodle.Browser.Pages;
 
 namespace MoodleTestGen.Moodle.IntegrationTests;
 
@@ -247,6 +249,132 @@ public sealed class MoodleApplyTests
         var htmlPath = Path.Combine(path1: error.DiagnosticsDirectory, path2: "page.html");
         var html = await File.ReadAllTextAsync(htmlPath);
         Assert.DoesNotMatch(expectedRegexPattern: "sesskey\":\"(?!REDACTED)", actualString: html);
+    }
+
+    [MoodleDockerFact]
+    public async Task ApplyMultilingualQuizReusesSharedQuestionBankAcrossLanguages()
+    {
+        using var directory = new TestDirectory();
+        await using var applier = await MoodleQuizApplier.ConnectAsync(MoodleDockerEnvironment.Options(directory));
+        var name = UniqueName("Multi");
+        var sharedBankName = UniqueName("SharedBank");
+        var builder = new QuizBuilder();
+        builder.Languages(Language.En, Language.Ro);
+        builder.XmlOptions(options =>
+        {
+            options.BaseCategory = new BaseCategoryPath(name);
+        });
+        builder.QuestionSet("Set1", questions =>
+        {
+            questions.MultiChoice(question =>
+            {
+                question.Name("q1");
+                question.Question(text =>
+                {
+                    text.Text("What is 2 + 2?", Language.En);
+                    text.Text("Cat face 2 + 2?", Language.Ro);
+                });
+                question.Answer(answer =>
+                {
+                    answer.Text("4", Language.En);
+                    answer.Text("4", Language.Ro);
+                    answer.Correct();
+                });
+                question.Answer(answer =>
+                {
+                    answer.Text("5", Language.En);
+                    answer.Text("5", Language.Ro);
+                    answer.Wrong();
+                });
+            });
+        });
+        var quiz = builder.Build(name);
+
+        var enRequest = new MoodleApplyRequest
+        {
+            Quiz = quiz,
+            Language = Language.En,
+            CourseId = MoodleDockerEnvironment.CourseId,
+            QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, Language.En),
+            QuestionBankName = sharedBankName,
+        };
+        var roRequest = new MoodleApplyRequest
+        {
+            Quiz = quiz,
+            Language = Language.Ro,
+            CourseId = MoodleDockerEnvironment.CourseId,
+            QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, Language.Ro),
+            QuestionBankName = sharedBankName,
+        };
+
+        var enPlan = await applier.PlanAsync(enRequest);
+        var roPlan = await applier.PlanAsync(roRequest);
+        Assert.True(enPlan.IsReady, ApplyPlanReport.Render(enPlan));
+        Assert.True(roPlan.IsReady, ApplyPlanReport.Render(roPlan));
+        var collisions = ApplyPlanner.FindCrossLanguageCollisions([enPlan, roPlan]);
+        Assert.Empty(collisions);
+
+        if (enPlan.Snapshot.QuestionBankMode == QuestionBankMode.SharedModule)
+        {
+            Assert.True(enPlan.QuestionBank.HasValue);
+            Assert.True(enPlan.QuestionBank.ValueOrThrow.WillCreate);
+            Assert.True(roPlan.QuestionBank.HasValue);
+            Assert.True(roPlan.QuestionBank.ValueOrThrow.WillCreate);
+        }
+        else
+        {
+            Assert.Contains(expectedSubstring: "ignored", actualString: ApplyPlanReport.Render(enPlan));
+        }
+
+        var enResult = await applier.ApplyAsync(enPlan);
+        var roResult = await applier.ApplyAsync(roPlan);
+        Assert.Equal(expected: 1, actual: enResult.QuizSlots);
+        Assert.Equal(expected: 1, actual: roResult.QuizSlots);
+
+        if (enPlan.Snapshot.QuestionBankMode == QuestionBankMode.SharedModule)
+        {
+            var afterPlan = await applier.PlanAsync(enRequest);
+            var matchingBanks = afterPlan.Snapshot.QuestionBanks
+                .Where(bank => string.Equals(bank.Name, sharedBankName, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            var sharedBank = Assert.Single(matchingBanks);
+            Assert.True(afterPlan.QuestionBank.HasValue);
+            Assert.False(afterPlan.QuestionBank.ValueOrThrow.WillCreate);
+            Assert.Equal(expected: sharedBank.Id, actual: afterPlan.QuestionBank.ValueOrThrow.ExistingId.ValueOrThrow);
+        }
+    }
+
+    [MoodleDockerFact]
+    public async Task LiveCourseOverviewMatchesCoursePageQuizzesOnMoodle50()
+    {
+        using var directory = new TestDirectory();
+        await using var applier = await MoodleQuizApplier.ConnectAsync(MoodleDockerEnvironment.Options(directory));
+        var session = applier.Session;
+
+        var probe = await new QuestionCategoryPage(session).ProbeCourseOrQuestionBanksAsync(MoodleDockerEnvironment.CourseId);
+        if (probe.Mode != QuestionBankMode.SharedModule)
+        {
+            return;
+        }
+        var courseSummary = await new CoursePage(session).ReadCourseAsync(MoodleDockerEnvironment.CourseId);
+        var expandedOverviewUrl = string.Create(
+            CultureInfo.InvariantCulture,
+            $"course/overview.php?id={MoodleDockerEnvironment.CourseId.Value}&expand[]=quiz");
+        await session.GotoAsync(relativeUrl: expandedOverviewUrl, expectedPageId: MoodleSelectors.PageIds.CourseOverview);
+        var expandedOverviewQuizzes = await new QuizIndexPage(session).ReadFromCurrentPageAsync(
+            bodyId: MoodleSelectors.PageIds.CourseOverview,
+            expectQuizzes: courseSummary.HasQuizActivities);
+        Assert.Equal(expected: courseSummary.HasQuizActivities, actual: expandedOverviewQuizzes.Count > 0);
+
+        // Also exercise Moodle 5.0's collapsed overview expand + in-place AJAX load (without expand[]=quiz).
+        var collapsedOverviewUrl = string.Create(
+            CultureInfo.InvariantCulture,
+            $"course/overview.php?id={MoodleDockerEnvironment.CourseId.Value}");
+        await session.GotoAsync(relativeUrl: collapsedOverviewUrl, expectedPageId: MoodleSelectors.PageIds.CourseOverview);
+        var collapsedOverviewQuizzes = await new QuizIndexPage(session).ReadFromCurrentPageAsync(
+            bodyId: MoodleSelectors.PageIds.CourseOverview,
+            expectQuizzes: courseSummary.HasQuizActivities);
+        Assert.Equal(expected: expandedOverviewQuizzes.Count, actual: collapsedOverviewQuizzes.Count);
     }
 
     private static string UniqueName(string prefix) => $"IT {prefix} {Guid.NewGuid():N}"[..20];

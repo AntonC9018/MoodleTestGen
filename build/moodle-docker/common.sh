@@ -18,6 +18,11 @@ ADMIN_USERNAME="admin"
 select_version() {
     local version="${1:-4.5}"
     case "$version" in
+        5.0)
+            MOODLE_TAG="v5.0.9"
+            PHP_VERSION="8.3"
+            WEB_PORT="8500"
+            ;;
         4.5)
             MOODLE_TAG="v4.5.17"
             PHP_VERSION="8.3"
@@ -29,7 +34,7 @@ select_version() {
             WEB_PORT="8401"
             ;;
         *)
-            echo "Unsupported Moodle version '$version'. Use 4.5 or 4.1." >&2
+            echo "Unsupported Moodle version '$version'. Use 5.0, 4.5, or 4.1." >&2
             exit 2
             ;;
     esac

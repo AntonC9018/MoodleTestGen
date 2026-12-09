@@ -8,6 +8,24 @@ namespace MoodleTestGen.Moodle.Browser;
 /// </summary>
 internal static class MoodleSelectors
 {
+    /// <summary>Bootstrap 4/5 and Moodle screen-reader / badge elements stripped before reading visible labels.</summary>
+    internal const string HiddenTextSelector =
+        ".accesshide, .sr-only, .visually-hidden, .visually-hidden-focusable, .badge";
+
+    internal const string StripHiddenTextScript = $$"""
+        (element, extraSelector = '') => {
+            if (!element) {
+                return '';
+            }
+            const clone = element.cloneNode(true);
+            const selector = extraSelector
+                ? `{{HiddenTextSelector}}, ${extraSelector}`
+                : '{{HiddenTextSelector}}';
+            clone.querySelectorAll(selector).forEach(node => node.remove());
+            return clone.textContent ?? '';
+        }
+        """;
+
     /// <summary>lib/javascript-static.js and lib/amd/src/pending.js.</summary>
     internal static class Page
     {
@@ -15,8 +33,8 @@ internal static class MoodleSelectors
 
         /// <summary>
         /// Reads <c>M.cfg</c> without <c>sesskey</c>'s value, which must never be logged.
-        /// Moodle 4.3+ sets <c>M.cfg.userId</c>; 4.1 to 4.2 omit it and mark anonymous pages with
-        /// <c>body.notloggedin</c> (<c>lib/pagelib.php</c>).
+        /// Moodle 4.3+ sets <c>M.cfg.userId</c> (0 = anonymous, 1 = guest, real accounts start at 2);
+        /// 4.1 to 4.2 omit it and rely on <c>body.notloggedin</c> plus login prompts in the usermenu/logininfo.
         /// </summary>
         public const string ReadConfigScript = """
             () => {
@@ -26,6 +44,11 @@ internal static class MoodleSelectors
                 const hasSesskey = Boolean(cfg?.sesskey);
                 const hasBody = Boolean(document.body);
                 const hasNotLoggedInClass = hasBody && document.body.classList.contains('notloggedin');
+                const hasLoginPrompt = Boolean(
+                    document.querySelector(
+                        '.usermenu .login a, [data-region="usermenu"] .login a, .logininfo a[href*="/login/"]:not([href*="/login/logout.php"])'
+                    )
+                );
                 const isLoggedInBody = hasBody && !hasNotLoggedInClass;
                 const domUserId = isLoggedInBody
                     ? (document.querySelector('#nav-notification-popover-container')?.getAttribute('data-userid')
@@ -43,8 +66,10 @@ internal static class MoodleSelectors
                     hasSesskey,
                     hasBody,
                     hasNotLoggedInClass,
+                    hasLoginPrompt,
                     courseId: toPositiveInt(cfg?.courseId),
                     courseContextId: toPositiveInt(cfg?.courseContextId),
+                    contextId: toPositiveInt(cfg?.contextid),
                     language: String(cfg?.language ?? ''),
                 };
             }
@@ -64,9 +89,9 @@ internal static class MoodleSelectors
                     return false;
                 }
                 if (config.hasConfigUserId) {
-                    return config.userId > 0;
+                    return config.userId > 1;
                 }
-                return config.hasBody && !config.hasNotLoggedInClass;
+                return config.hasBody && !config.hasNotLoggedInClass && !config.hasLoginPrompt;
             }
             """;
 
@@ -93,6 +118,9 @@ internal static class MoodleSelectors
         public const string QuestionBank = "page-question-edit";
         public const string Import = "page-question-bank-importquestions-import";
         public const string QuizIndex = "page-mod-quiz-index";
+        public const string CourseOverview = "page-course-overview";
+        public const string QuestionBanks = "page-question-banks";
+        public const string QuestionBankModEdit = "page-mod-qbank-mod";
         public const string QuizForm = "page-mod-quiz-mod";
         public const string QuizView = "page-mod-quiz-view";
         public const string QuizEdit = "page-mod-quiz-edit";
@@ -118,6 +146,7 @@ internal static class MoodleSelectors
         public const string SectionItems = "#region-main li[data-for=\"section\"]";
         public const string FallbackSectionItems = "#region-main li.section[id^=\"section-\"]";
         public const string SectionListContainer = "#region-main [data-for=\"course_sectionlist\"]";
+        public const string QuizActivities = "#region-main .activity.modtype_quiz, #region-main .activitytitle.modtype_quiz";
 
         /// <summary>
         /// Reads every rendered course section inside <c>#region-main</c>.
@@ -126,8 +155,9 @@ internal static class MoodleSelectors
         /// Section names prefer the rendered heading text (decoding entities like <c>&amp;</c>
         /// accurately) and fall back to HTML-decoded <c>data-sectionname</c> or course-index titles.
         /// </summary>
-        public const string ReadSectionsScript = """
+        public const string ReadSectionsScript = $$"""
             (items) => {
+                const stripHiddenText = {{StripHiddenTextScript}};
                 const parseNonNegativeInt = (value) => {
                     if (value === null || value === undefined || value === '') {
                         return -1;
@@ -150,14 +180,10 @@ internal static class MoodleSelectors
                     return 0;
                 };
                 const cleanText = (element) => {
-                    if (!element) {
-                        return '';
-                    }
-                    const clone = element.cloneNode(true);
-                    clone.querySelectorAll(
-                        '.quickediticon, .accesshide, .sr-only, .sectionbadges, [data-region="sectionbadges"], .section_action_menu, .section-collapsemenu'
-                    ).forEach(node => node.remove());
-                    return clone.textContent ?? '';
+                    return stripHiddenText(
+                        element,
+                        '.quickediticon, .sectionbadges, [data-region="sectionbadges"], .section_action_menu, .section-collapsemenu'
+                    );
                 };
                 const decodeHtmlAttribute = (value) => {
                     if (!value) {
@@ -225,28 +251,111 @@ internal static class MoodleSelectors
             """;
     }
 
-    /// <summary>mod/quiz/index.php: one row per quiz in the course.</summary>
+    /// <summary>mod/quiz/index.php and Moodle 5.0+ course/overview.php.</summary>
     internal static class QuizIndex
     {
         public const string QuizLinks =
             "#region-main table a[href^=\"view.php?id=\"], #region-main table a[href*=\"/mod/quiz/view.php?id=\"]";
 
-        public const string ReadLinksScript = """
-            (links) => links.flatMap(link => {
-                const url = new URL(link.href, document.baseURI);
-                if (!url.pathname.endsWith('/mod/quiz/view.php')) {
-                    return [];
-                }
-                const id = Number(url.searchParams.get('id'));
-                if (!Number.isInteger(id) || id <= 0) {
-                    return [];
-                }
-                return [{
-                    cmid: id,
-                    title: link.textContent.replace(/\s+/g, ' ').trim(),
-                }];
-            })
+        public const string OverviewPage = "#course-overview-page";
+        public const string OverviewQuizSection = "#quiz_overview_collapsible";
+        public const string OverviewQuizContent = "#quiz_overview";
+        public const string OverviewQuizCollapsedToggle =
+            "#quiz_overview_collapsible a[aria-controls=\"quiz_overview\"][aria-expanded=\"false\"]";
+        public const string OverviewQuizLoading =
+            "#quiz_overview [data-region=\"loading-icon-container\"]:not([data-loaded=\"true\"])";
+        public const string OverviewQuizTable = "#quiz_overview table";
+        public const string OverviewQuizLinks =
+            "#quiz_overview table a[href*=\"/mod/quiz/view.php?id=\"], #quiz_overview table a[href^=\"view.php?id=\"]";
+
+        public const string ReadLinksScript = $$"""
+            (links) => {
+                const stripHiddenText = {{StripHiddenTextScript}};
+                return links.flatMap(link => {
+                    const url = new URL(link.href, document.baseURI);
+                    if (!url.pathname.endsWith('/mod/quiz/view.php')) {
+                        return [];
+                    }
+                    const id = Number(url.searchParams.get('id'));
+                    if (!Number.isInteger(id) || id <= 0) {
+                        return [];
+                    }
+                    const title = stripHiddenText(link).replace(/\s+/g, ' ').trim();
+                    if (!title) {
+                        return [];
+                    }
+                    return [{ cmid: id, title }];
+                });
+            }
             """;
+    }
+
+    /// <summary>Moodle 5.0+ question/banks.php and mod/qbank/mod_form.php.</summary>
+    internal static class QuestionBanks
+    {
+        public const string SharedBanksContainer = "#region-main .shared-banks";
+        public const string EmptyBanksAlert = "#region-main .alert.alert-info";
+        public const string BankItems =
+            "#region-main .shared-banks .question-banks-list > ul > li";
+
+        /// <summary>
+        /// Reads each shared <c>mod_qbank</c> entry's canonical title link from
+        /// <c>question/templates/question_banks_list.mustache</c>, ignoring icon links,
+        /// <c>.manage-bank-actions</c>, and any links or nested lists inside user-authored descriptions.
+        /// </summary>
+        public const string ReadSharedBanksScript = $$"""
+            (items) => {
+                const stripHiddenText = {{StripHiddenTextScript}};
+                const seen = new Map();
+                const parseCmid = (link) => {
+                    let url;
+                    try {
+                        url = new URL(link.href, document.baseURI);
+                    } catch {
+                        return 0;
+                    }
+                    let cmid = 0;
+                    if (url.pathname.endsWith('/mod/qbank/view.php')) {
+                        cmid = Number(url.searchParams.get('id'));
+                    } else if (url.pathname.endsWith('/question/edit.php')) {
+                        cmid = Number(url.searchParams.get('cmid'));
+                    } else {
+                        return 0;
+                    }
+                    return Number.isInteger(cmid) && cmid > 0 ? cmid : 0;
+                };
+                for (const item of items) {
+                    if (item.closest('.private-banks') || item.parentElement?.closest('li')) {
+                        continue;
+                    }
+                    let candidates = item.querySelectorAll(
+                        ':scope > div:not(.activityiconcontainer):not(.manage-bank-actions) > a'
+                    );
+                    if (candidates.length === 0) {
+                        candidates = item.querySelectorAll(':scope > a');
+                    }
+                    for (const link of candidates) {
+                        const cmid = parseCmid(link);
+                        if (cmid <= 0) {
+                            continue;
+                        }
+                        const name = stripHiddenText(link).replace(/\s+/g, ' ').trim();
+                        if (!name) {
+                            continue;
+                        }
+                        if (!seen.has(cmid)) {
+                            seen.set(cmid, name);
+                        }
+                        break;
+                    }
+                }
+                return Array.from(seen, ([cmid, name]) => ({ cmid, name }));
+            }
+            """;
+
+        public const string Name = "input#id_name[name=\"name\"]";
+        public const string Submit = "input#id_submitbutton[name=\"submitbutton\"], input#id_submitbutton2[name=\"submitbutton2\"]";
+        public const string ValidationErrors = ".invalid-feedback:not(:empty)";
     }
 
     /// <summary>question/bank/managecategories/category.php and its templates.</summary>
@@ -266,20 +375,21 @@ internal static class MoodleSelectors
         /// spaces inside the category name are preserved; trimming and stripping the trailing count happen
         /// in <see cref="Pages.QuestionCategoryPage.NormalizeClassicCategoryName"/>.
         /// </summary>
-        public const string ReadClassicScript = """
-            (links) => links.map(link => {
-                const clone = link.cloneNode(true);
-                clone.querySelectorAll('.badge, .accesshide').forEach(element => element.remove());
-                const name = clone.textContent ?? '';
-                const cat = new URL(link.href, document.baseURI).searchParams.get('cat');
-                const item = link.closest('li');
-                const parentItem = item.parentElement.closest('li');
-                const parentLink = parentItem?.querySelector(':scope > b > a[href*="cat="]');
-                const parentCat = parentLink
-                    ? new URL(parentLink.href, document.baseURI).searchParams.get('cat')
-                    : '';
-                return { cat, name, parentCat };
-            })
+        public const string ReadClassicScript = $$"""
+            (links) => {
+                const stripHiddenText = {{StripHiddenTextScript}};
+                return links.map(link => {
+                    const name = stripHiddenText(link);
+                    const cat = new URL(link.href, document.baseURI).searchParams.get('cat');
+                    const item = link.closest('li');
+                    const parentItem = item.parentElement.closest('li');
+                    const parentLink = parentItem?.querySelector(':scope > b > a[href*="cat="]');
+                    const parentCat = parentLink
+                        ? new URL(parentLink.href, document.baseURI).searchParams.get('cat')
+                        : '';
+                    return { cat, name, parentCat };
+                });
+            }
             """;
 
         /// <summary>Reads the 4.5 reactive list (templates/category.mustache data attributes).</summary>
@@ -304,8 +414,9 @@ internal static class MoodleSelectors
         /// hidden status from the row's <c>dimmed_text</c> class (question/classes/local/bank/view.php).
         /// Signals <c>missingNameColumn: true</c> if any question row lacks the <c>qnameidnumbertags</c> cell.
         /// </summary>
-        public const string ReadRowsScript = """
+        public const string ReadRowsScript = $$"""
             (rows) => {
+                const stripHiddenText = {{StripHiddenTextScript}};
                 let missingNameColumn = false;
                 const questions = [];
                 for (const row of rows) {
@@ -322,9 +433,8 @@ internal static class MoodleSelectors
                     const editable = cell.querySelector('[data-inplaceeditable][data-value]');
                     let name = editable?.dataset.value;
                     if (name === undefined) {
-                        const label = cell.querySelector(`label[for="checkq${id}"], .questionname`)?.cloneNode(true);
-                        label?.querySelectorAll('.accesshide, .badge').forEach(element => element.remove());
-                        name = (label?.textContent ?? '').replace(/\s+/g, ' ').trim();
+                        const label = cell.querySelector(`label[for="checkq${id}"], .questionname`);
+                        name = stripHiddenText(label).replace(/\s+/g, ' ').trim();
                     }
                     const badge = Array.from(cell.querySelectorAll('span.badge'))
                         .find(element => !element.closest('.tag_list'));
@@ -397,8 +507,16 @@ internal static class MoodleSelectors
         public const string SaveMaximumGrade = "form.quizsavegradesform input[type=\"submit\"][name=\"savechanges\"]";
 
         /// <summary>mod/quiz/amd/src/modal_quiz_question_bank.js.</summary>
+        public const string BankModalForm = ".modal.show form#questionsubmit";
         public const string BankModalTable = ".modal.show form#questionsubmit table#categoryquestions";
         public const string BankModalAdd = ".modal.show form#questionsubmit input[type=\"submit\"][name=\"add\"]";
+        public const string SwitchBankButton = ".modal.show button[data-action=\"switch-question-bank\"]";
+        public const string ModalCategoryFilterSelect = ".modal.show select#filter-value-category";
+        public const string ModalIncludeSubcategories = ".modal.show input[name=\"category-subcategories\"]";
+        public const string ModalApplyFilters = ".modal.show button[data-filteraction=\"apply\"]";
+        public const string ModalShowAll = ".modal.show button[data-filteraction=\"showall\"][data-status=\"0\"]";
+
+        public static string SwitchBankLink(int bankCmid) => $".modal.show a[data-newmodid=\"{bankCmid}\"]";
 
         public static string BankModalCheckbox(int questionId) => $".modal.show input#checkq{questionId}[type=\"checkbox\"]";
 

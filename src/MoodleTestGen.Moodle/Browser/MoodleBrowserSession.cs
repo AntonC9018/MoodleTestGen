@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Playwright;
 
@@ -11,13 +12,16 @@ internal readonly record struct MoodlePageConfig(
     bool HasSesskey,
     bool HasBody,
     bool HasNotLoggedInClass,
+    bool HasLoginPrompt,
     int CourseId,
     OptionalMoodleContextId CourseContextId,
+    OptionalMoodleContextId ContextId,
     string Language)
 {
     /// <summary>
-    /// Moodle 4.3+ populates <c>M.cfg.userId</c>; 4.1 to 4.2 omit it and add <c>notloggedin</c> to
-    /// <c>&lt;body&gt;</c> when anonymous (<c>lib/pagelib.php</c>).
+    /// Moodle 4.3+ populates <c>M.cfg.userId</c> (0 = anonymous, 1 = guest, real accounts start at 2).
+    /// Moodle 4.1 to 4.2 omit it and rely on <c>body.notloggedin</c> plus usermenu/logininfo login links
+    /// (which appear under <c>autologinguests</c>).
     /// </summary>
     public bool IsSignedIn
     {
@@ -33,7 +37,7 @@ internal readonly record struct MoodlePageConfig(
             }
             if (HasConfigUserId)
             {
-                if (UserId <= 0)
+                if (UserId <= 1)
                 {
                     return false;
                 }
@@ -47,6 +51,10 @@ internal readonly record struct MoodlePageConfig(
             {
                 return false;
             }
+            if (HasLoginPrompt)
+            {
+                return false;
+            }
             return true;
         }
     }
@@ -54,7 +62,8 @@ internal readonly record struct MoodlePageConfig(
     public static MoodlePageConfig FromJson(JsonElement config)
     {
         var language = config.GetProperty("language").GetString()!;
-        var courseContextId = ReadOptionalCourseContextId(config);
+        var courseContextId = ReadOptionalContextId(config, propertyName: "courseContextId");
+        var contextId = ReadOptionalContextId(config, propertyName: "contextId");
         return new MoodlePageConfig(
             HasMoodleConfig: config.GetProperty("hasMoodleConfig").GetBoolean(),
             HasConfigUserId: config.GetProperty("hasConfigUserId").GetBoolean(),
@@ -62,14 +71,16 @@ internal readonly record struct MoodlePageConfig(
             HasSesskey: config.GetProperty("hasSesskey").GetBoolean(),
             HasBody: config.GetProperty("hasBody").GetBoolean(),
             HasNotLoggedInClass: config.GetProperty("hasNotLoggedInClass").GetBoolean(),
+            HasLoginPrompt: config.GetProperty("hasLoginPrompt").GetBoolean(),
             CourseId: config.GetProperty("courseId").GetInt32(),
             CourseContextId: courseContextId,
+            ContextId: contextId,
             Language: language);
     }
 
-    private static OptionalMoodleContextId ReadOptionalCourseContextId(JsonElement config)
+    private static OptionalMoodleContextId ReadOptionalContextId(JsonElement config, string propertyName)
     {
-        if (!config.TryGetProperty("courseContextId", out var property))
+        if (!config.TryGetProperty(propertyName, out var property))
         {
             return OptionalMoodleContextId.Null;
         }
@@ -238,6 +249,16 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
         await ExpectPageAsync(expectedPageId, cancellationToken);
     }
 
+    /// <summary>Opens a page, checks that Moodle showed one of <paramref name="expectedPageIds"/>, and returns that body id.</summary>
+    public async Task<string> GotoAnyAsync(
+        string relativeUrl,
+        IReadOnlyList<string> expectedPageIds,
+        CancellationToken cancellationToken = default)
+    {
+        await NavigateAsync(relativeUrl, cancellationToken);
+        return await ExpectAnyPageAsync(expectedPageIds, cancellationToken);
+    }
+
     /// <summary>Opens a page, verifies that its body id starts with <paramref name="expectedPageIdPrefix"/>, and returns that body id.</summary>
     public async Task<string> GotoPagePrefixAsync(
         string relativeUrl,
@@ -307,18 +328,26 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
 
     public async Task ExpectPageAsync(string expectedPageId, CancellationToken cancellationToken = default)
     {
+        await ExpectAnyPageAsync([expectedPageId], cancellationToken);
+    }
+
+    public async Task<string> ExpectAnyPageAsync(
+        IReadOnlyList<string> expectedPageIds,
+        CancellationToken cancellationToken = default)
+    {
+        Debug.Assert(expectedPageIds.Count > 0, "Expected at least one page id.");
+        var allowLoginPage = expectedPageIds.Contains(MoodleSelectors.PageIds.Login, StringComparer.Ordinal);
         await EnsureAuthenticatedAndNoFatalErrorAsync(
-            allowLoginPage: expectedPageId == MoodleSelectors.PageIds.Login,
+            allowLoginPage: allowLoginPage,
             cancellationToken: cancellationToken);
-        var bodySelector = MoodleSelectors.Page.Body(expectedPageId);
-        var expectedBody = Page.Locator(bodySelector);
-        if (await TaskCancellation.AwaitAsync(expectedBody.CountAsync(), cancellationToken) == 0)
+        var actualPageId = await TaskCancellation.AwaitAsync(
+            Page.Locator("body").GetAttributeAsync("id"),
+            cancellationToken) ?? "";
+        if (!expectedPageIds.Contains(actualPageId, StringComparer.Ordinal))
         {
-            var actualPageId = await TaskCancellation.AwaitAsync(
-                Page.Locator("body").GetAttributeAsync("id"),
-                cancellationToken);
-            throw new MoodleAutomationException(MoodleProblem.UnexpectedPage, detail: actualPageId ?? "");
+            throw new MoodleAutomationException(MoodleProblem.UnexpectedPage, detail: actualPageId);
         }
+        return actualPageId;
     }
 
     public async Task<string> ExpectPagePrefixAsync(

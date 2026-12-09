@@ -714,4 +714,332 @@ public sealed class ApplyPlannerTests
         Assert.Contains(expectedSubstring: "section: unresolved (section named 'Missing')", actualString: unresolvedReport);
         Assert.Contains(expectedSubstring: "section: 1", actualString: numberOnlyReport);
     }
+
+    [Fact]
+    public void SharedQuestionBankPlansCreateReuseOrBlocksWhenAmbiguous()
+    {
+        var quiz = Fixtures.CreateQuiz();
+
+        // 0 matching shared banks -> WillCreate with normalized quiz title.
+        var emptyMoodle = new Fixtures();
+        emptyMoodle.UseSharedQuestionBanks();
+        var createPlan = ApplyPlanner.Plan(Fixtures.Request(quiz), emptyMoodle.Snapshot());
+        Assert.True(createPlan.IsReady);
+        Assert.True(createPlan.QuestionBank.HasValue);
+        Assert.True(createPlan.QuestionBank.ValueOrThrow.WillCreate);
+        Assert.Equal(expected: "Exam", actual: createPlan.QuestionBank.ValueOrThrow.Name);
+        Assert.Contains(expectedSubstring: "Question bank: 'Exam' (will create)", actualString: ApplyPlanReport.Render(createPlan));
+
+        // 1 matching shared bank (case-insensitive) -> reuses existing cmid, even when quiz title is renamed on CreateNew.
+        var existingMoodle = new Fixtures();
+        var bankId = existingMoodle.QuestionBank("  exam  ", id: 234, inspected: true);
+        existingMoodle.Quiz("Exam");
+        var policy = Fixtures.Policy(quiz: ConflictResolution.CreateNew);
+        var reuseBankPlan = ApplyPlanner.Plan(Fixtures.Request(quiz, policy), existingMoodle.Snapshot());
+        Assert.True(reuseBankPlan.IsReady);
+        Assert.Equal(expected: "Exam (2)", actual: reuseBankPlan.QuizTitle);
+        Assert.True(reuseBankPlan.QuestionBank.HasValue);
+        Assert.False(reuseBankPlan.QuestionBank.ValueOrThrow.WillCreate);
+        Assert.Equal(expected: bankId, actual: reuseBankPlan.QuestionBank.ValueOrThrow.ExistingId.ValueOrThrow);
+        Assert.Contains(expectedSubstring: "Question bank: 'exam' (existing cmid 234)", actualString: ApplyPlanReport.Render(reuseBankPlan));
+
+        // >1 matching shared banks -> blocks with AmbiguousQuestionBank listing cmids.
+        var ambiguousMoodle = new Fixtures();
+        ambiguousMoodle.QuestionBank("Shared Bank", id: 301);
+        ambiguousMoodle.QuestionBank("shared  bank", id: 302);
+        var ambiguousPlan = ApplyPlanner.Plan(
+            Fixtures.Request(quiz, questionBankName: "Shared Bank"),
+            ambiguousMoodle.Snapshot());
+        Assert.False(ambiguousPlan.IsReady);
+        Assert.False(ambiguousPlan.QuestionBank.HasValue);
+        var blocker = Assert.Single(ambiguousPlan.Blockers);
+        Assert.Equal(expected: ApplyBlockerKind.AmbiguousQuestionBank, actual: blocker.Kind);
+        Assert.Contains(expectedSubstring: "cmid 301", actualString: blocker.Message);
+        Assert.Contains(expectedSubstring: "cmid 302", actualString: blocker.Message);
+        Assert.Contains(expectedSubstring: "Question bank: unresolved ('Shared Bank')", actualString: ApplyPlanReport.Render(ambiguousPlan));
+    }
+
+    [Fact]
+    public void ReportNotesIgnoredQuestionBankNameOnCourseQuestionBankSites()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var request = Fixtures.Request(quiz, questionBankName: "Custom Bank");
+        var plan = ApplyPlanner.Plan(request, new Fixtures().Snapshot());
+
+        Assert.True(plan.IsReady);
+        Assert.False(plan.QuestionBank.HasValue);
+        var report = ApplyPlanReport.Render(plan);
+        Assert.Contains(expectedSubstring: "Custom Bank", actualString: report);
+        Assert.Contains(expectedSubstring: "ignored", actualString: report);
+    }
+
+    [Fact]
+    public void CrossLanguageCollisionsAreScopedPerSharedQuestionBank()
+    {
+        var builder = new QuizBuilder();
+        builder.Languages(Language.En, Language.Ro);
+        builder.XmlOptions(options =>
+        {
+            options.BaseCategory = new BaseCategoryPath("Quiz");
+            options.CategoryPathSelector = (_, set) => new FullCategoryPath($"Shared/{set.Name}");
+        });
+        builder.QuestionSet("Set1", questions =>
+        {
+            questions.Essay(question =>
+            {
+                question.Name("explain");
+                question.Question(text => text.Text("Explain."));
+            });
+        });
+        var collidingSelectorQuiz = builder.Build("Exam");
+        var moodle = new Fixtures();
+        moodle.UseSharedQuestionBanks();
+        var snapshot = moodle.Snapshot();
+
+        // Different shared banks -> same category path does not collide.
+        var separateBankPlans = collidingSelectorQuiz.Languages
+            .Select(language => ApplyPlanner.Plan(
+                Fixtures.Request(collidingSelectorQuiz) with
+                {
+                    Language = language,
+                    QuizTitle = MoodleApplyRequest.DefaultQuizTitle(collidingSelectorQuiz, language),
+                },
+                snapshot))
+            .ToArray();
+        Assert.Empty(ApplyPlanner.FindCrossLanguageCollisions(separateBankPlans));
+
+        // Same shared bank with colliding category selector -> detected!
+        var sameBankCollidingPlans = collidingSelectorQuiz.Languages
+            .Select(language => ApplyPlanner.Plan(
+                Fixtures.Request(collidingSelectorQuiz, questionBankName: "Shared Bank") with
+                {
+                    Language = language,
+                    QuizTitle = MoodleApplyRequest.DefaultQuizTitle(collidingSelectorQuiz, language),
+                },
+                snapshot))
+            .ToArray();
+        var collisions = ApplyPlanner.FindCrossLanguageCollisions(sameBankCollidingPlans);
+        Assert.Contains(collisions, message => message.Contains("Shared Bank", StringComparison.Ordinal));
+
+        // Same shared bank with default language-separated categories -> allowed cleanly!
+        var standardMultilingualQuiz = Fixtures.CreateQuiz(
+            setCount: 2,
+            questionsPerSet: 2,
+            subcategories: true,
+            languages: [Language.En, Language.Ro]);
+        var sharedBankCleanPlans = standardMultilingualQuiz.Languages
+            .Select(language => ApplyPlanner.Plan(
+                Fixtures.Request(standardMultilingualQuiz, questionBankName: "Shared Bank") with
+                {
+                    Language = language,
+                    QuizTitle = MoodleApplyRequest.DefaultQuizTitle(standardMultilingualQuiz, language),
+                },
+                snapshot))
+            .ToArray();
+        Assert.Empty(ApplyPlanner.FindCrossLanguageCollisions(sharedBankCleanPlans));
+    }
+
+    [Fact]
+    public void CrossLanguageCollisionsUseCategoryPathsComparerAndExistingBankModuleIdentity()
+    {
+        // Greek lowercase sigma 'σ' and final sigma 'ς' compare equal under OrdinalIgnoreCase,
+        // even though ToLowerInvariant() keeps them distinct.
+        var sigmaBuilder = new QuizBuilder();
+        sigmaBuilder.Languages(Language.En, Language.Ro);
+        sigmaBuilder.XmlOptions(options =>
+        {
+            options.BaseCategory = new BaseCategoryPath("Quiz");
+            options.CategoryPathSelector = (baseCategory, _) =>
+                baseCategory.Value.EndsWith("/EN", StringComparison.OrdinalIgnoreCase)
+                    ? new FullCategoryPath("Shared/σ")
+                    : new FullCategoryPath("Shared/ς");
+        });
+        sigmaBuilder.QuestionSet("Set1", questions =>
+        {
+            questions.Essay(question =>
+            {
+                question.Name("explain");
+                question.Question(text => text.Text("Explain."));
+            });
+        });
+        var sigmaQuiz = sigmaBuilder.Build("SigmaExam");
+        var sharedBankFixtures = new Fixtures();
+        sharedBankFixtures.UseSharedQuestionBanks();
+        var sigmaSnapshot = sharedBankFixtures.Snapshot();
+        var sigmaPlans = sigmaQuiz.Languages
+            .Select(language => ApplyPlanner.Plan(
+                Fixtures.Request(sigmaQuiz, questionBankName: "Shared Bank") with
+                {
+                    Language = language,
+                    QuizTitle = MoodleApplyRequest.DefaultQuizTitle(sigmaQuiz, language),
+                },
+                sigmaSnapshot))
+            .ToArray();
+        var sigmaCollisions = ApplyPlanner.FindCrossLanguageCollisions(sigmaPlans);
+        Assert.Contains(sigmaCollisions, message => message.Contains("both import questions into category", StringComparison.Ordinal));
+        Assert.Contains(sigmaCollisions, message => message.Contains("both plan question idnumber(s)", StringComparison.Ordinal));
+
+        // Two language plans resolving the same existing mod_qbank cmid under different captured names
+        // (e.g., bank renamed between per-language preflights) must still be grouped by module ID.
+        var renamedBuilder = new QuizBuilder();
+        renamedBuilder.Languages(Language.En, Language.Ro);
+        renamedBuilder.XmlOptions(options =>
+        {
+            options.BaseCategory = new BaseCategoryPath("Quiz");
+            options.CategoryPathSelector = (_, set) => new FullCategoryPath($"Shared/{set.Name}");
+        });
+        renamedBuilder.QuestionSet("Set1", questions =>
+        {
+            questions.Essay(question =>
+            {
+                question.Name("explain");
+                question.Question(text => text.Text("Explain."));
+            });
+        });
+        var renamedQuiz = renamedBuilder.Build("Exam");
+
+        var enFixtures = new Fixtures();
+        enFixtures.QuestionBank(name: "Exam (EN)", id: 55, inspected: true);
+        var enPlan = ApplyPlanner.Plan(
+            Fixtures.Request(renamedQuiz, questionBankName: "Exam (EN)") with
+            {
+                Language = Language.En,
+                QuizTitle = "Exam (EN)",
+            },
+            enFixtures.Snapshot());
+
+        var roSameCmidFixtures = new Fixtures();
+        roSameCmidFixtures.QuestionBank(name: "Exam (RO)", id: 55, inspected: true);
+        var roSameCmidPlan = ApplyPlanner.Plan(
+            Fixtures.Request(renamedQuiz, questionBankName: "Exam (RO)") with
+            {
+                Language = Language.Ro,
+                QuizTitle = "Exam (RO)",
+            },
+            roSameCmidFixtures.Snapshot());
+
+        var sameModuleCollisions = ApplyPlanner.FindCrossLanguageCollisions([enPlan, roSameCmidPlan]);
+        Assert.Contains(sameModuleCollisions, message => message.Contains("both import questions into category", StringComparison.Ordinal));
+        Assert.Contains(sameModuleCollisions, message => message.Contains("both plan question idnumber(s)", StringComparison.Ordinal));
+
+        // Genuinely separate existing mod_qbank cmids remain independent.
+        var roOtherCmidFixtures = new Fixtures();
+        roOtherCmidFixtures.QuestionBank(name: "Exam (RO)", id: 56, inspected: true);
+        var roOtherCmidPlan = ApplyPlanner.Plan(
+            Fixtures.Request(renamedQuiz, questionBankName: "Exam (RO)") with
+            {
+                Language = Language.Ro,
+                QuizTitle = "Exam (RO)",
+            },
+            roOtherCmidFixtures.Snapshot());
+
+        var separateModuleCollisions = ApplyPlanner.FindCrossLanguageCollisions([enPlan, roOtherCmidPlan]);
+        Assert.Empty(separateModuleCollisions);
+
+        // Planned bank (absent in first snapshot) vs existing bank with same normalized name (present in second snapshot).
+        var absentBankFixtures = new Fixtures();
+        absentBankFixtures.UseSharedQuestionBanks();
+        var enPlannedBankPlan = ApplyPlanner.Plan(
+            Fixtures.Request(renamedQuiz, questionBankName: "Shared Bank") with
+            {
+                Language = Language.En,
+                QuizTitle = "Exam (EN)",
+            },
+            absentBankFixtures.Snapshot());
+
+        var presentBankFixtures = new Fixtures();
+        presentBankFixtures.QuestionBank(name: "shared   bank", id: 70, inspected: true);
+        var roExistingBankPlan = ApplyPlanner.Plan(
+            Fixtures.Request(renamedQuiz, questionBankName: "Shared Bank") with
+            {
+                Language = Language.Ro,
+                QuizTitle = "Exam (RO)",
+            },
+            presentBankFixtures.Snapshot());
+
+        var plannedVsExistingCollisions = ApplyPlanner.FindCrossLanguageCollisions([enPlannedBankPlan, roExistingBankPlan]);
+        Assert.Contains(plannedVsExistingCollisions, message => message.Contains("both import questions into category", StringComparison.Ordinal));
+        Assert.Contains(plannedVsExistingCollisions, message => message.Contains("both plan question idnumber(s)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void PlanBlocksSharedQuestionBankNamesLongerThanMoodleLimit()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var moodle = new Fixtures();
+        moodle.UseSharedQuestionBanks();
+        var oversizedName = new string(c: 'x', count: QuestionBankNames.MaxLength + 1);
+
+        var plan = ApplyPlanner.Plan(
+            Fixtures.Request(quiz, questionBankName: oversizedName),
+            moodle.Snapshot());
+
+        Assert.False(plan.IsReady);
+        Assert.False(plan.QuestionBank.HasValue);
+        var blocker = Assert.Single(plan.Blockers);
+        Assert.Equal(expected: ApplyBlockerKind.InvalidSettings, actual: blocker.Kind);
+        Assert.Contains(expectedSubstring: "255", actualString: blocker.Message);
+
+        foreach (var markupName in new[] { "Bank <A>", "Bank > B", "{mlang en}Exam{mlang}" })
+        {
+            var markupPlan = ApplyPlanner.Plan(
+                Fixtures.Request(quiz, questionBankName: markupName),
+                moodle.Snapshot());
+            Assert.False(markupPlan.IsReady);
+            Assert.False(markupPlan.QuestionBank.HasValue);
+            var markupBlocker = Assert.Single(markupPlan.Blockers);
+            Assert.Equal(expected: ApplyBlockerKind.InvalidSettings, actual: markupBlocker.Kind);
+            Assert.Contains(expectedSubstring: "markup", actualString: markupBlocker.Message);
+        }
+    }
+
+    [Fact]
+    public void PlanRejectsSharedBankSnapshotInspectedForDifferentBank()
+    {
+        var quiz = Fixtures.CreateQuiz();
+
+        // Snapshot inspected Bank A (cmid 101), while Bank B (cmid 102) also exists.
+        var bankAFixtures = new Fixtures();
+        var bankAId = bankAFixtures.QuestionBank(name: "Bank A", id: 101, inspected: true);
+        bankAFixtures.QuestionBank(name: "Bank B", id: 102, inspected: false);
+        var catA = bankAFixtures.Category("Exam");
+        bankAFixtures.Question(catA, name: "s1q1", idNumber: quiz.QuestionSets[0].Questions[0].IdNumber.Value.Value);
+        var bankASnapshot = bankAFixtures.Snapshot();
+
+        // Replanning for Bank A (same bank, different ConflictPolicy) succeeds.
+        var replanPolicy = Fixtures.Policy(category: ConflictResolution.Skip, duplicates: ConflictResolution.Skip);
+        var sameBankRequest = Fixtures.Request(quiz, policy: replanPolicy, questionBankName: "Bank A");
+        var sameBankPlan = ApplyPlanner.Plan(sameBankRequest, bankASnapshot);
+        Assert.True(sameBankPlan.IsReady);
+        Assert.Equal(expected: bankAId, actual: sameBankPlan.QuestionBank.ValueOrThrow.ExistingId.ValueOrThrow);
+
+        // Replanning Bank A's snapshot for Bank B (existing, uninspected) is rejected.
+        var bankBRequest = Fixtures.Request(quiz, questionBankName: "Bank B");
+        Assert.Throws<ArgumentException>(() => ApplyPlanner.Plan(bankBRequest, bankASnapshot));
+
+        // Replanning Bank A's snapshot for absent Bank C (will create) is rejected.
+        var bankCRequest = Fixtures.Request(quiz, questionBankName: "Bank C");
+        Assert.Throws<ArgumentException>(() => ApplyPlanner.Plan(bankCRequest, bankASnapshot));
+
+        // Replanning an absent-bank snapshot (InspectedQuestionBank == Null) for existing Bank A is rejected.
+        var uninspectedFixtures = new Fixtures();
+        uninspectedFixtures.QuestionBank(name: "Bank A", id: 101, inspected: false);
+        var uninspectedSnapshot = uninspectedFixtures.Snapshot();
+        var bankARequest = Fixtures.Request(quiz, questionBankName: "Bank A");
+        Assert.Throws<ArgumentException>(() => ApplyPlanner.Plan(bankARequest, uninspectedSnapshot));
+
+        // Replanning Bank A's inspected snapshot for an ambiguous bank name (>1 matches) is also rejected.
+        var ambiguousAfterInspectedFixtures = new Fixtures();
+        ambiguousAfterInspectedFixtures.QuestionBank(name: "Bank A", id: 101, inspected: true);
+        ambiguousAfterInspectedFixtures.QuestionBank(name: "Dup Bank", id: 201, inspected: false);
+        ambiguousAfterInspectedFixtures.QuestionBank(name: "dup  bank", id: 202, inspected: false);
+        var dupCat = ambiguousAfterInspectedFixtures.Category("Exam");
+        ambiguousAfterInspectedFixtures.Question(
+            dupCat,
+            name: "s1q1",
+            idNumber: quiz.QuestionSets[0].Questions[0].IdNumber.Value.Value);
+        var ambiguousSnapshot = ambiguousAfterInspectedFixtures.Snapshot();
+        var dupRequest = Fixtures.Request(quiz, questionBankName: "Dup Bank");
+        Assert.Throws<ArgumentException>(() => ApplyPlanner.Plan(dupRequest, ambiguousSnapshot));
+    }
 }

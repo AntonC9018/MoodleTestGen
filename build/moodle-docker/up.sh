@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts a throwaway Moodle site for MoodleTestGen.Moodle integration tests.
-# Usage: build/moodle-docker/up.sh [4.5|4.1]
+# Usage: build/moodle-docker/up.sh [5.0|4.5|4.1]
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 select_version "${1:-4.5}"
@@ -39,6 +39,7 @@ if ! compose exec -T webserver php admin/cli/cfg.php --name=version >/dev/null 2
         --adminpass="$ADMIN_PASSWORD" \
         --adminemail="admin@example.com" >&2
 fi
+compose exec -T webserver php admin/cli/adhoc_task.php --execute >&2
 
 COURSE_ID="$(compose exec -T webserver php moodletestgen-create-course.php | tail -n 1 | tr -d '\r')"
 if [[ ! "$COURSE_ID" =~ ^[0-9]+$ ]]; then

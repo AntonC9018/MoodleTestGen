@@ -119,8 +119,8 @@ public sealed class CliTests
             args: ["--moodle-base-url", "https://example.test", "list"]);
         appA.AddQuiz("arithmetic", ConfigureArithmeticQuiz);
         var runnerA = appA.CreateRunner();
-        var appB = MoodleTestGenApp.CreateBuilder(args: [])
-            .AddQuiz("other", quiz =>
+        var appB = MoodleTestGenApp.CreateBuilder(args: []);
+        appB.AddQuiz("other", quiz =>
         {
             quiz.Languages(Language.En);
             quiz.Essay(question =>
@@ -169,8 +169,8 @@ public sealed class CliTests
             var app = MoodleTestGenApp.CreateBuilder(args: []);
             app.AddQuiz(
                 name: "arithmetic",
-                configure: ConfigureArithmeticQuiz,
-                configurePrint: builder =>
+                configure: ConfigureArithmeticQuiz)
+                .ConfigurePrint(builder =>
                 {
                     observedLanguages.Add(builder.Language);
                 });
@@ -213,8 +213,8 @@ public sealed class CliTests
             var app = MoodleTestGenApp.CreateBuilder(args: []);
             app.AddQuiz(
                 name: "arithmetic",
-                configure: ConfigureArithmeticQuiz,
-                configurePrint: builder =>
+                configure: ConfigureArithmeticQuiz)
+                .ConfigurePrint(builder =>
                 {
                     if (builder.Language == Language.Ro)
                     {
@@ -288,9 +288,8 @@ public sealed class CliTests
             });
             app.AddQuiz(
                 name: "Arithmetic",
-                configure: ConfigureArithmeticQuiz,
-                moodleSettings: new MoodleQuizSettings(),
-                configurePrint: builder =>
+                configure: ConfigureArithmeticQuiz)
+                .ConfigurePrint(builder =>
                 {
                     trace.Add("quiz");
                     quizSawTemplate = builder.TemplatePath;
@@ -366,8 +365,8 @@ public sealed class CliTests
                 contentRoot: workspace);
             flagWinsApp.AddQuiz(
                 name: "arithmetic",
-                configure: ConfigureArithmeticQuiz,
-                configurePrint: ConfigureQuizTemplate);
+                configure: ConfigureArithmeticQuiz)
+                .ConfigurePrint(ConfigureQuizTemplate);
             var flagWinsRunner = flagWinsApp.CreateRunner();
             var flagWinsResult = flagWinsRunner.RunInMem([
                 "print",
@@ -397,8 +396,8 @@ public sealed class CliTests
                 contentRoot: workspace);
             templateWinsOverFlagApp.AddQuiz(
                 name: "arithmetic",
-                configure: ConfigureArithmeticQuiz,
-                configurePrint: ConfigureQuizTemplate);
+                configure: ConfigureArithmeticQuiz)
+                .ConfigurePrint(ConfigureQuizTemplate);
             var templateWinsRunner = templateWinsOverFlagApp.CreateRunner();
             var templateWinsResult = templateWinsRunner.RunInMem([
                 "print",
@@ -416,6 +415,120 @@ public sealed class CliTests
         finally
         {
             Directory.Delete(path: workspace, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ConfigurationDiscoveryLayersBaseDirectoryThenCurrentDirectory()
+    {
+        var workspace = TemporaryDirectoryPath();
+        var baseDir = Path.Combine(path1: workspace, path2: "bin");
+        var currentDir = Path.Combine(path1: workspace, path2: "cwd");
+        Directory.CreateDirectory(baseDir);
+        Directory.CreateDirectory(currentDir);
+        try
+        {
+            File.WriteAllText(
+                path: Path.Combine(path1: baseDir, path2: "appsettings.json"),
+                contents: """{"Moodle":{"BaseUrl":"https://base.example","SectionName":"BaseSection","Username":"base-user"}}""");
+            File.WriteAllText(
+                path: Path.Combine(path1: baseDir, path2: "appsettings.Local.json"),
+                contents: """{"Moodle":{"Username":"base-local-user","QuestionBank":"BaseBank"}}""");
+            File.WriteAllText(
+                path: Path.Combine(path1: currentDir, path2: "appsettings.Local.json"),
+                contents: """{"Moodle":{"Username":"cwd-local-user"}}""");
+
+            var merged = MoodleTestGenApp.CreateBuilder(
+                args: [],
+                driverAssembly: typeof(CliTests).Assembly,
+                contentRoot: null,
+                environment: null,
+                currentDirectory: currentDir,
+                baseDirectory: baseDir);
+
+            Assert.Equal(expected: "https://base.example", actual: merged.Configuration["Moodle:BaseUrl"]);
+            Assert.Equal(expected: "BaseSection", actual: merged.Configuration["Moodle:SectionName"]);
+            Assert.Equal(expected: "BaseBank", actual: merged.Configuration["Moodle:QuestionBank"]);
+            Assert.Equal(expected: "cwd-local-user", actual: merged.Configuration["Moodle:Username"]);
+
+            File.WriteAllText(
+                path: Path.Combine(path1: currentDir, path2: "appsettings.json"),
+                contents: """{"Moodle":{"BaseUrl":"https://cwd.example","QuestionBank":"CwdBank"}}""");
+
+            var cwdWins = MoodleTestGenApp.CreateBuilder(
+                args: [],
+                driverAssembly: typeof(CliTests).Assembly,
+                contentRoot: null,
+                environment: null,
+                currentDirectory: currentDir,
+                baseDirectory: baseDir);
+
+            Assert.Equal(expected: "https://cwd.example", actual: cwdWins.Configuration["Moodle:BaseUrl"]);
+            Assert.Equal(expected: "BaseSection", actual: cwdWins.Configuration["Moodle:SectionName"]);
+            Assert.Equal(expected: "CwdBank", actual: cwdWins.Configuration["Moodle:QuestionBank"]);
+            Assert.Equal(expected: "cwd-local-user", actual: cwdWins.Configuration["Moodle:Username"]);
+
+            var sameDirectory = MoodleTestGenApp.CreateBuilder(
+                args: [],
+                driverAssembly: typeof(CliTests).Assembly,
+                contentRoot: null,
+                environment: null,
+                currentDirectory: currentDir,
+                baseDirectory: currentDir + Path.DirectorySeparatorChar);
+
+            Assert.Equal(expected: "https://cwd.example", actual: sameDirectory.Configuration["Moodle:BaseUrl"]);
+            Assert.Equal(expected: "cwd-local-user", actual: sameDirectory.Configuration["Moodle:Username"]);
+            Assert.Null(sameDirectory.Configuration["Moodle:SectionName"]);
+
+            var missingBase = Path.Combine(path1: workspace, path2: "does-not-exist");
+            var missingBaseApp = MoodleTestGenApp.CreateBuilder(
+                args: [],
+                driverAssembly: typeof(CliTests).Assembly,
+                contentRoot: null,
+                environment: null,
+                currentDirectory: currentDir,
+                baseDirectory: missingBase);
+
+            Assert.Equal(expected: "https://cwd.example", actual: missingBaseApp.Configuration["Moodle:BaseUrl"]);
+        }
+        finally
+        {
+            Directory.Delete(path: workspace, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void QuizRegistrationBuilderChainsMultiplePrintConfiguratorsInOrder()
+    {
+        var output = TemporaryDirectoryPath();
+        try
+        {
+            var trace = new List<string>();
+            var app = MoodleTestGenApp.CreateBuilder(args: []);
+            app.AddQuiz(name: "arithmetic", configure: ConfigureArithmeticQuiz)
+                .ConfigurePrint(builder =>
+                {
+                    trace.Add("first");
+                    builder.Duration = TimeSpan.FromMinutes(30);
+                })
+                .ConfigurePrint(builder =>
+                {
+                    trace.Add($"second:{builder.Duration.TotalMinutes}");
+                    builder.Duration = TimeSpan.FromMinutes(75);
+                });
+
+            var result = app.CreateRunner()
+                .RunInMem(["print", "arithmetic", "--language", "en", "--output", output]);
+
+            Assert.Equal(expected: 0, actual: result.ExitCode);
+            Assert.Equal(expected: new[] { "first", "second:30" }, actual: trace);
+        }
+        finally
+        {
+            if (Directory.Exists(output))
+            {
+                Directory.Delete(path: output, recursive: true);
+            }
         }
     }
 
