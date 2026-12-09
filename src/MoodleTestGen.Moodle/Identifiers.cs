@@ -6,7 +6,7 @@ using Anton.Utilities.Wrappers;
 namespace MoodleTestGen.Moodle;
 
 /// <summary>The database id of a Moodle course (<c>course/view.php?id=</c>).</summary>
-[Wrapper]
+[Wrapper(OptionalType = typeof(OptionalMoodleCourseId))]
 public readonly partial record struct MoodleCourseId(int Value)
 {
     public int Value { get; } = Validate(Value);
@@ -23,6 +23,8 @@ public readonly partial record struct MoodleCourseId(int Value)
         return value;
     }
 }
+
+public readonly partial record struct OptionalMoodleCourseId;
 
 /// <summary>The database id of a Moodle context.</summary>
 [Wrapper(OptionalType = typeof(OptionalMoodleContextId))]

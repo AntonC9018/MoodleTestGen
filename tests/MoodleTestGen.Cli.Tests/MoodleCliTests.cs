@@ -279,6 +279,7 @@ public sealed class MoodleCliTests
                     ["Moodle:Section"] = "2",
                     ["Moodle:SectionId"] = "45",
                     ["Moodle:SectionName"] = "Midterm",
+                    ["Moodle:QuestionBank"] = "Shared Bank",
                 });
 
             var settings = app.Configuration.BindRuntimeSettings();
@@ -286,6 +287,7 @@ public sealed class MoodleCliTests
             Assert.Equal(expected: 2, actual: settings.Moodle.Section);
             Assert.Equal(expected: 45, actual: settings.Moodle.SectionId);
             Assert.Equal(expected: "Midterm", actual: settings.Moodle.SectionName);
+            Assert.Equal(expected: "Shared Bank", actual: settings.Moodle.QuestionBank);
         }
         finally
         {
@@ -423,6 +425,362 @@ public sealed class MoodleCliTests
         Assert.Equal(expected: "", actual: console.Error.ToString());
     }
 
+    [Fact]
+    public void MoodleApplyBuilderCourseIdFailsFastAndAllowsNull()
+    {
+        var builder = new MoodleApplyBuilder();
+        Assert.Null(builder.CourseId);
+
+        builder.CourseId = 42;
+        Assert.Equal(expected: 42, actual: builder.CourseId);
+
+        builder.CourseId = null;
+        Assert.Null(builder.CourseId);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+        {
+            builder.CourseId = 1;
+        });
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+        {
+            builder.CourseId = 0;
+        });
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+        {
+            builder.CourseId = -5;
+        });
+    }
+
+    [Fact]
+    public void MoodleApplyBuilderTitleAndTitleFuncMutuallyClearWithoutRestoring()
+    {
+        var builder = new MoodleApplyBuilder();
+        Func<Quiz, Language, string> titleFunc = (quiz, language) => $"{quiz.Name}-{language}";
+
+        builder.TitleFunc = titleFunc;
+        Assert.Same(expected: titleFunc, actual: builder.TitleFunc);
+        Assert.Null(builder.Title);
+
+        builder.Title = "Static Title";
+        Assert.Equal(expected: "Static Title", actual: builder.Title);
+        Assert.Null(builder.TitleFunc);
+
+        builder.Title = null;
+        Assert.Null(builder.Title);
+        Assert.Null(builder.TitleFunc);
+
+        builder.Title = "Another Title";
+        builder.TitleFunc = titleFunc;
+        Assert.Same(expected: titleFunc, actual: builder.TitleFunc);
+        Assert.Null(builder.Title);
+
+        builder.TitleFunc = null;
+        Assert.Null(builder.TitleFunc);
+        Assert.Null(builder.Title);
+    }
+
+    [Fact]
+    public void ConfigureMoodleLayersConfigThenAppThenQuizThenCliAndGlobalFlagsOncePerApply()
+    {
+        var invocations = new List<string>();
+        var config = new Dictionary<string, string?>
+        {
+            ["Moodle:BaseUrl"] = "https://config.example.edu",
+            ["Moodle:Username"] = "config-user",
+            ["Moodle:Password"] = "config-pass",
+            ["Moodle:StorageStatePath"] = "/tmp/config-state.json",
+            ["Moodle:DiagnosticsDirectory"] = "/tmp/config-diag",
+            ["Moodle:BrowserExecutablePath"] = "/usr/bin/config-browser",
+            ["Moodle:CourseId"] = "10",
+            ["Moodle:SectionName"] = "ConfigSection",
+            ["Moodle:QuestionBank"] = "ConfigBank",
+        };
+        var policyFromQuiz = ConflictPolicy.AbortOnAnyConflict
+            .With(ConflictKind.ExistingCategory, ConflictResolution.CreateNew)
+            .With(ConflictKind.DuplicateQuestions, ConflictResolution.Skip);
+
+        var (requests, options) = CreateApplyInputs(
+            configuration: config,
+            arguments: new MoodleApplyArguments
+            {
+                Quiz = "exam",
+                Course = 30,
+                QuestionBank = "CliBank",
+                Duration = "01:15:00",
+                OnExistingQuiz = "create-new",
+                Diagnostics = "/tmp/cli-diag",
+            },
+            globalArgs:
+            [
+                "--moodle-base-url",
+                "https://cli.example.edu",
+                "--moodle-username",
+                "cli-user",
+                "--moodle-storage-state-path",
+                "/tmp/cli-state.json",
+            ],
+            languages: [Language.En, Language.Ro],
+            appConfigure: app =>
+            {
+                app.ConfigureMoodle(m =>
+                {
+                    invocations.Add($"app1:{m.BaseUrl}:{m.CourseId}:{m.QuestionBank}");
+                    m.BaseUrl = "https://app.example.edu";
+                    m.Username = "app-user";
+                    m.CourseId = 20;
+                    m.Section = MoodleSectionSelector.ByName("AppSection");
+                    m.QuestionBank = "AppBank";
+                    m.Headed = true;
+                });
+                app.ConfigureMoodle(m =>
+                {
+                    invocations.Add($"app2:{m.CourseId}");
+                    m.QuizSettings = new MoodleQuizSettings
+                    {
+                        TimeLimit = new QuizTimeLimit(TimeSpan.FromMinutes(45)),
+                        ShuffleQuestions = true,
+                    };
+                });
+            },
+            quizConfigure: registration =>
+            {
+                registration
+                    .ConfigureMoodle(m =>
+                    {
+                        invocations.Add($"quiz1:{m.CourseId}:{m.Section.Name}");
+                        m.CourseId = 25;
+                        m.Section = MoodleSectionSelector.ByNumber(new MoodleCourseSection(2));
+                        m.TitleFunc = (_, lang) =>
+                        {
+                            var code = lang.ToString()
+                                .ToUpperInvariant();
+                            return $"Exam 2026 {code}";
+                        };
+                        m.ConflictPolicy = policyFromQuiz;
+                    })
+                    .ConfigureMoodle(m =>
+                    {
+                        invocations.Add($"quiz2:{m.CourseId}");
+                        m.BaseUrl = "https://quiz.example.edu";
+                        m.Username = "quiz-user";
+                        m.StorageStatePath = "/tmp/quiz-state.json";
+                    });
+            });
+
+        Assert.Equal(
+            expected:
+            [
+                "app1:https://cli.example.edu:10:ConfigBank",
+                "app2:20",
+                "quiz1:20:AppSection",
+                "quiz2:25",
+            ],
+            actual: invocations);
+
+        // Global CLI flags override app and quiz ConfigureMoodle.
+        Assert.Equal(expected: "https://cli.example.edu/", actual: options.BaseUrl.AbsoluteUri);
+        Assert.Equal(expected: "cli-user", actual: options.Username);
+        Assert.Equal(expected: "config-pass", actual: options.Password);
+        Assert.Equal(expected: "/tmp/cli-state.json", actual: options.StorageStatePath);
+        Assert.Equal(expected: "/tmp/cli-diag", actual: options.DiagnosticsDirectory);
+        Assert.Equal(expected: "/usr/bin/config-browser", actual: options.BrowserExecutablePath);
+        Assert.True(options.Headed);
+
+        Assert.Equal(expected: 2, actual: requests.Count);
+        Assert.Equal(expected: new MoodleCourseId(30), actual: requests[0].CourseId);
+        var expectedSection = MoodleSectionSelector.ByNumber(new MoodleCourseSection(2));
+        Assert.Equal(expected: expectedSection, actual: requests[0].Section);
+        Assert.Equal(expected: "CliBank", actual: requests[0].QuestionBankName);
+        Assert.Equal(expected: "Exam 2026 EN", actual: requests[0].QuizTitle);
+        Assert.Equal(expected: "Exam 2026 RO", actual: requests[1].QuizTitle);
+        Assert.Equal(expected: TimeSpan.FromMinutes(75), actual: requests[0].Settings.TimeLimit.ValueOrThrow.Value);
+        Assert.True(requests[0].Settings.ShuffleQuestions);
+        // Omitting --on-existing-category and --on-duplicate-questions preserves builder ConflictPolicy.
+        Assert.Equal(expected: ConflictResolution.CreateNew, actual: requests[0].ConflictPolicy[ConflictKind.ExistingCategory]);
+        Assert.Equal(expected: ConflictResolution.Skip, actual: requests[0].ConflictPolicy[ConflictKind.DuplicateQuestions]);
+        Assert.Equal(expected: ConflictResolution.CreateNew, actual: requests[0].ConflictPolicy[ConflictKind.ExistingQuiz]);
+    }
+
+    [Fact]
+    public void ConfigureMoodleClearsInheritedSettingsAndResolvesDefaultStorageStateFromFinalBaseUrl()
+    {
+        var config = new Dictionary<string, string?>
+        {
+            ["Moodle:BaseUrl"] = "https://config.example.edu",
+            ["Moodle:StorageStatePath"] = "/tmp/inherited-state.json",
+            ["Moodle:SectionName"] = "InheritedSection",
+            ["Moodle:QuestionBank"] = "InheritedBank",
+            ["Moodle:CourseId"] = "10",
+        };
+
+        var (requests, options) = CreateApplyInputs(
+            configuration: config,
+            arguments: new MoodleApplyArguments
+            {
+                Quiz = "exam",
+                Headed = true,
+            },
+            appConfigure: app =>
+            {
+                app.ConfigureMoodle(m =>
+                {
+                    m.BaseUrl = "https://final.example.edu:8443";
+                    m.StorageStatePath = null;
+                    m.Section = MoodleSectionSelector.Default;
+                    m.QuestionBank = null;
+                    m.Headed = false;
+                });
+            });
+
+        var request = Assert.Single(requests);
+        Assert.Equal(expected: MoodleSectionSelector.Default, actual: request.Section);
+        Assert.Null(request.QuestionBankName);
+        Assert.Equal(expected: "https://final.example.edu:8443/", actual: options.BaseUrl.AbsoluteUri);
+        var expectedStorageState = MoodleCommands.DefaultStorageStatePath(new Uri("https://final.example.edu:8443/"));
+        Assert.Equal(expected: expectedStorageState, actual: options.StorageStatePath);
+        Assert.True(options.Headed);
+    }
+
+    [Fact]
+    public void PreConnectValidationRejectsBlankAndDuplicateTitlesAndBlankQuestionBank()
+    {
+        var baseArgs = new MoodleApplyArguments
+        {
+            Quiz = "exam",
+            Course = 5,
+        };
+
+        var staticMulti = TryCreateApplyInputs(
+            configuration: [],
+            arguments: baseArgs,
+            languages: [Language.En, Language.Ro],
+            quizConfigure: reg =>
+            {
+                reg.ConfigureMoodle(m =>
+                {
+                    m.Title = "Static Exam";
+                });
+            });
+        Assert.Contains(staticMulti.Errors, error => error.Contains("TitleFunc", StringComparison.Ordinal));
+
+        var singleLangArgs = new MoodleApplyArguments
+        {
+            Quiz = "exam",
+            Course = 5,
+            Language = "ro",
+        };
+        var singleLang = CreateApplyInputs(
+            configuration: [],
+            arguments: singleLangArgs,
+            languages: [Language.En, Language.Ro],
+            quizConfigure: reg =>
+            {
+                reg.ConfigureMoodle(m =>
+                {
+                    m.Title = "Static Exam";
+                });
+            });
+        var singleLangRequest = Assert.Single(singleLang.Requests);
+        Assert.Equal(expected: "Static Exam", actual: singleLangRequest.QuizTitle);
+
+        var blankTitle = TryCreateApplyInputs(
+            configuration: [],
+            arguments: baseArgs,
+            quizConfigure: reg =>
+            {
+                reg.ConfigureMoodle(m =>
+                {
+                    m.Title = "   ";
+                });
+            });
+        Assert.Contains(blankTitle.Errors, error => error.Contains("empty or whitespace", StringComparison.Ordinal));
+
+        static string BlankForRomanian(Quiz _, Language lang) => lang == Language.En ? "Valid" : "   ";
+        var blankTitleFunc = TryCreateApplyInputs(
+            configuration: [],
+            arguments: baseArgs,
+            languages: [Language.En, Language.Ro],
+            quizConfigure: reg =>
+            {
+                reg.ConfigureMoodle(m =>
+                {
+                    m.TitleFunc = BlankForRomanian;
+                });
+            });
+        Assert.Contains(blankTitleFunc.Errors, error => error.Contains("TitleFunc", StringComparison.Ordinal));
+
+        static string DuplicateTitle(Quiz _, Language lang) => lang == Language.En ? "Same Exam" : "  same exam  ";
+        var duplicateTitle = TryCreateApplyInputs(
+            configuration: [],
+            arguments: baseArgs,
+            languages: [Language.En, Language.Ro],
+            quizConfigure: reg =>
+            {
+                reg.ConfigureMoodle(m =>
+                {
+                    m.TitleFunc = DuplicateTitle;
+                });
+            });
+        Assert.Contains(duplicateTitle.Errors, error => error.Contains("same Moodle Quiz title", StringComparison.Ordinal));
+
+        var blankConfigBank = TryCreateApplyInputs(
+            configuration: new Dictionary<string, string?>
+            {
+                ["Moodle:QuestionBank"] = "   ",
+            },
+            arguments: baseArgs);
+        Assert.Contains(blankConfigBank.Errors, error => error.Contains("QuestionBank", StringComparison.Ordinal));
+
+        var blankBuilderBank = TryCreateApplyInputs(
+            configuration: [],
+            arguments: baseArgs,
+            quizConfigure: reg =>
+            {
+                reg.ConfigureMoodle(m =>
+                {
+                    m.QuestionBank = "";
+                });
+            });
+        Assert.Contains(blankBuilderBank.Errors, error => error.Contains("QuestionBank", StringComparison.Ordinal));
+
+        var blankCliBankArgs = new MoodleApplyArguments
+        {
+            Quiz = "exam",
+            Course = 5,
+            QuestionBank = "   ",
+        };
+        var blankCliBank = TryCreateApplyInputs(
+            configuration: [],
+            arguments: blankCliBankArgs);
+        Assert.Contains(blankCliBank.Errors, error => error.Contains("--question-bank", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void CliTitleOverridesTitleFuncForSelectedLanguage()
+    {
+        static string FuncTitle(Quiz _, Language lang) => $"Func {lang}";
+        var inputs = CreateApplyInputs(
+            configuration: [],
+            arguments: new MoodleApplyArguments
+            {
+                Quiz = "exam",
+                Course = 5,
+                Language = "en",
+                Title = "CLI Override Title",
+            },
+            languages: [Language.En, Language.Ro],
+            quizConfigure: reg =>
+            {
+                reg.ConfigureMoodle(m =>
+                {
+                    m.TitleFunc = FuncTitle;
+                });
+            });
+
+        var request = Assert.Single(inputs.Requests);
+        Assert.Equal(expected: "CLI Override Title", actual: request.QuizTitle);
+    }
+
     private static AppRunnerResult Run(params string[] arguments)
     {
         var configuration = new Dictionary<string, string?>
@@ -441,6 +799,7 @@ public sealed class MoodleCliTests
             ["Moodle:Section"] = null,
             ["Moodle:SectionId"] = null,
             ["Moodle:SectionName"] = null,
+            ["Moodle:QuestionBank"] = null,
             ["Moodle:Username"] = null,
             ["Moodle:Password"] = null,
             ["Moodle:StorageStatePath"] = null,
@@ -478,9 +837,51 @@ public sealed class MoodleCliTests
         }
     }
 
+    private readonly record struct ApplyInputResult(
+        List<MoodleApplyRequest> Requests,
+        MoodleConnectionOptions Options,
+        List<string> Errors);
+
     private static List<MoodleApplyRequest> CreateRequests(
         Dictionary<string, string?> configuration,
         MoodleApplyArguments arguments)
+    {
+        var inputs = CreateApplyInputs(
+            configuration: configuration,
+            arguments: arguments,
+            globalArgs: [],
+            languages: [Language.En],
+            appConfigure: null,
+            quizConfigure: null);
+        return inputs.Requests;
+    }
+
+    private static MoodleCommands.ApplyInputs CreateApplyInputs(
+        Dictionary<string, string?> configuration,
+        MoodleApplyArguments arguments,
+        string[]? globalArgs = null,
+        Language[]? languages = null,
+        Action<MoodleTestGenApp>? appConfigure = null,
+        Action<QuizRegistrationBuilder>? quizConfigure = null)
+    {
+        var result = TryCreateApplyInputs(
+            configuration: configuration,
+            arguments: arguments,
+            globalArgs: globalArgs,
+            languages: languages,
+            appConfigure: appConfigure,
+            quizConfigure: quizConfigure);
+        Assert.Empty(result.Errors);
+        return new MoodleCommands.ApplyInputs(Requests: result.Requests, Options: result.Options);
+    }
+
+    private static ApplyInputResult TryCreateApplyInputs(
+        Dictionary<string, string?> configuration,
+        MoodleApplyArguments arguments,
+        string[]? globalArgs = null,
+        Language[]? languages = null,
+        Action<MoodleTestGenApp>? appConfigure = null,
+        Action<QuizRegistrationBuilder>? quizConfigure = null)
     {
         var isolatedConfiguration = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
         {
@@ -489,6 +890,12 @@ public sealed class MoodleCliTests
             ["Moodle:Section"] = null,
             ["Moodle:SectionId"] = null,
             ["Moodle:SectionName"] = null,
+            ["Moodle:QuestionBank"] = null,
+            ["Moodle:Username"] = null,
+            ["Moodle:Password"] = null,
+            ["Moodle:StorageStatePath"] = null,
+            ["Moodle:DiagnosticsDirectory"] = null,
+            ["Moodle:BrowserExecutablePath"] = null,
         };
         foreach (var (key, value) in configuration)
         {
@@ -498,35 +905,27 @@ public sealed class MoodleCliTests
         try
         {
             var app = MoodleTestGenApp.CreateBuilder(
-                args: [],
+                args: globalArgs ?? [],
                 driverAssembly: typeof(MoodleCliTests).Assembly,
                 contentRoot: root,
                 environment: isolatedConfiguration);
-            var builder = new QuizBuilder();
-            builder.Languages(Language.En);
-            builder.Essay(question =>
+            appConfigure?.Invoke(app);
+            var quizLanguages = languages ?? [Language.En];
+            var registration = app.AddQuiz("exam", quiz =>
             {
-                question.Name("explain");
-                question.Question(text => text.Text("Explain."));
+                quiz.Languages(quizLanguages);
+                quiz.Essay(question =>
+                {
+                    question.Name("explain");
+                    question.Question(text => text.Text("Explain."));
+                });
             });
-            var quiz = builder.Build("exam");
-            var quizzes = new Dictionary<string, Quiz>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["exam"] = quiz,
-            };
-            var moodleSettings = new Dictionary<string, MoodleQuizSettings>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["exam"] = new MoodleQuizSettings(),
-            };
-            var state = new MoodleTestGenApp.AppState(
-                Quizzes: quizzes,
-                MoodleQuizSettings: moodleSettings,
-                Configuration: app.Configuration);
-            var commands = new MoodleCommands(state);
+            quizConfigure?.Invoke(registration);
+
+            var commands = new MoodleCommands(app.CreateAppState());
             var errors = new List<string>();
-            var requests = commands.CreateRequests(arguments, errors);
-            Assert.Empty(errors);
-            return requests;
+            var inputs = commands.CreateApplyInputs(arguments, errors);
+            return new ApplyInputResult(Requests: inputs.Requests, Options: inputs.Options, Errors: errors);
         }
         finally
         {

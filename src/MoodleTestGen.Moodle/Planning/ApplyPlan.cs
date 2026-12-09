@@ -14,6 +14,23 @@ public sealed record MoodleApplyRequest
     /// <summary>The course section selector that receives the new Moodle Quiz; defaults to section 0.</summary>
     public MoodleSectionSelector Section { get; init; } = MoodleSectionSelector.Default;
 
+    /// <summary>
+    /// Optional Moodle 5.0+ shared Question Bank name. When <c>null</c>, defaults to <see cref="QuizTitle"/>.
+    /// Ignored on Moodle 4.1–4.5 sites that use the course Question Bank.
+    /// </summary>
+    public string? QuestionBankName
+    {
+        get;
+        init
+        {
+            if (value is not null)
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            }
+            field = value;
+        }
+    }
+
     public MoodleQuizSettings Settings { get; init; } = new();
     public ConflictPolicy ConflictPolicy { get; init; } = ConflictPolicy.AbortOnAnyConflict;
 

@@ -29,23 +29,26 @@ public sealed class MoodleApplyArguments : IArgumentModel
     [Option("section-name", Description = "Name of the course section as shown on the course page (case-insensitive).")]
     public string? SectionName { get; set; }
 
+    [Option("question-bank", Description = "Moodle 5.0+ shared Question Bank name; defaults to the requested quiz title.")]
+    public string? QuestionBank { get; set; }
+
     [Option("duration", Description = "Quiz time limit, e.g. 01:30:00; overrides the registered Moodle settings.")]
     public string? Duration { get; set; }
 
     [Option("dry-run", Description = "Only read Moodle and print the plan.")]
     public bool DryRun { get; set; }
 
-    [Option("headed", Description = "Show the browser; sign in by hand when no session or password is available.")]
+    [Option("headed", Description = "Show the browser; omitting it preserves the configured Headed setting.")]
     public bool Headed { get; set; }
 
     [Option("on-existing-category", Description = "create-new | abort")]
-    public string OnExistingCategory { get; set; } = MoodleCommands.AbortValue;
+    public string? OnExistingCategory { get; set; }
 
     [Option("on-duplicate-questions", Description = "skip | abort")]
-    public string OnDuplicateQuestions { get; set; } = MoodleCommands.AbortValue;
+    public string? OnDuplicateQuestions { get; set; }
 
     [Option("on-existing-quiz", Description = "create-new | abort")]
-    public string OnExistingQuiz { get; set; } = MoodleCommands.AbortValue;
+    public string? OnExistingQuiz { get; set; }
 
     [Option("diagnostics", Description = "Directory for failure diagnostics; defaults to Moodle:DiagnosticsDirectory.")]
     public string? Diagnostics { get; set; }
@@ -86,8 +89,7 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         CancellationToken cancellationToken = default)
     {
         var errors = new List<string>();
-        var requests = CreateRequests(arguments, errors);
-        var options = CreateConnectionOptions(arguments, errors);
+        var (requests, options) = CreateApplyInputs(arguments, errors);
         if (errors.Count > 0)
         {
             foreach (var error in errors)
@@ -176,55 +178,310 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         return true;
     }
 
-    internal List<MoodleApplyRequest> CreateRequests(MoodleApplyArguments arguments, List<string> errors)
+    internal readonly record struct ApplyInputs(
+        List<MoodleApplyRequest> Requests,
+        MoodleConnectionOptions Options);
+
+    internal ApplyInputs CreateApplyInputs(
+        MoodleApplyArguments arguments,
+        List<string> errors)
     {
         var requests = new List<MoodleApplyRequest>();
         if (!state.Quizzes.TryGetValue(arguments.Quiz, out var quiz))
         {
             errors.Add($"Unknown quiz '{arguments.Quiz}'. Run 'list' to see the registered quizzes.");
-            return requests;
+            return new ApplyInputs(Requests: requests, Options: PlaceholderConnectionOptions());
         }
-        var courseId = ResolveCourseId(arguments, errors);
-        var section = ResolveSectionSelector(arguments, errors);
-        var policy = ConflictPolicy.AbortOnAnyConflict;
-        policy = WithResolution(policy, ConflictKind.ExistingCategory, arguments.OnExistingCategory, errors);
-        policy = WithResolution(policy, ConflictKind.DuplicateQuestions, arguments.OnDuplicateQuestions, errors);
-        policy = WithResolution(policy, ConflictKind.ExistingQuiz, arguments.OnExistingQuiz, errors);
-        var settings = QuizSettings(arguments, errors);
-        var languages = Languages(arguments, quiz, errors);
-        if (arguments.Title is not null)
+
+        var builder = new MoodleApplyBuilder();
+        var hasCourseIdError = SeedFromConfiguration(builder, errors);
+
+        foreach (var configureMoodle in state.MoodleConfigurators)
         {
-            if (string.IsNullOrWhiteSpace(arguments.Title))
+            configureMoodle(builder);
+        }
+        if (state.QuizMoodleConfigurators.TryGetValue(arguments.Quiz, out var quizMoodleConfigurators))
+        {
+            foreach (var configureQuizMoodle in quizMoodleConfigurators)
             {
-                errors.Add("--title must not be empty or whitespace.");
-            }
-            else if (languages.Count > 1)
-            {
-                errors.Add("--title needs --language for a multilingual quiz.");
+                configureQuizMoodle(builder);
             }
         }
+
+        var titleFromCli = arguments.Title is not null;
+        var questionBankFromCli = arguments.QuestionBank is not null;
+        ApplyCliOverrides(
+            builder: builder,
+            arguments: arguments,
+            hasCourseIdError: ref hasCourseIdError,
+            errors: errors);
+
+        var options = BuildConnectionOptions(builder, errors);
+
+        if (builder.CourseId is null && !hasCourseIdError)
+        {
+            errors.Add("Set the Moodle course id with --course or Moodle:CourseId (or ConfigureMoodle).");
+        }
+
+        if (builder.QuestionBank is not null && string.IsNullOrWhiteSpace(builder.QuestionBank))
+        {
+            var questionBankError = questionBankFromCli
+                ? "--question-bank must not be empty or whitespace."
+                : "QuestionBank must not be empty or whitespace.";
+            errors.Add(questionBankError);
+        }
+
+        var languages = Languages(arguments, quiz, errors);
+        var resolvedTitles = ResolveTitles(
+            builder: builder,
+            quiz: quiz,
+            languages: languages,
+            titleFromCli: titleFromCli,
+            errors: errors);
+
         if (errors.Count > 0)
         {
-            return requests;
+            return new ApplyInputs(Requests: requests, Options: options);
         }
-        foreach (var language in languages)
+
+        var courseId = new MoodleCourseId(builder.CourseId!.Value);
+        for (var index = 0; index < languages.Count; index++)
         {
-            var title = arguments.Title ?? MoodleApplyRequest.DefaultQuizTitle(quiz, language);
             requests.Add(new MoodleApplyRequest
             {
                 Quiz = quiz,
-                Language = language,
-                CourseId = new MoodleCourseId(courseId!.Value),
-                QuizTitle = title,
-                Section = section,
-                Settings = settings,
-                ConflictPolicy = policy,
+                Language = languages[index],
+                CourseId = courseId,
+                QuizTitle = resolvedTitles[index],
+                Section = builder.Section,
+                QuestionBankName = builder.QuestionBank,
+                Settings = builder.QuizSettings,
+                ConflictPolicy = builder.ConflictPolicy,
             });
         }
-        return requests;
+        return new ApplyInputs(Requests: requests, Options: options);
     }
 
-    internal MoodleSectionSelector ResolveSectionSelector(MoodleApplyArguments arguments, List<string> errors)
+    private bool SeedFromConfiguration(MoodleApplyBuilder builder, List<string> errors)
+    {
+        var configuration = state.Configuration;
+        builder.BaseUrl = NonEmpty(configuration["Moodle:BaseUrl"]);
+        builder.Username = NonEmpty(configuration["Moodle:Username"]);
+        builder.Password = NonEmpty(configuration["Moodle:Password"]);
+        builder.StorageStatePath = NonEmpty(configuration["Moodle:StorageStatePath"]);
+        builder.DiagnosticsDirectory = NonEmpty(configuration["Moodle:DiagnosticsDirectory"]);
+        builder.BrowserExecutablePath = NonEmpty(configuration["Moodle:BrowserExecutablePath"]);
+        if (configuration["Moodle:QuestionBank"] is { } configuredQuestionBank)
+        {
+            builder.QuestionBank = configuredQuestionBank;
+        }
+        var hasCourseIdError = false;
+        var configuredCourseId = configuration["Moodle:CourseId"];
+        if (!string.IsNullOrWhiteSpace(configuredCourseId))
+        {
+            var parsed = int.TryParse(
+                s: configuredCourseId,
+                style: NumberStyles.Integer,
+                provider: CultureInfo.InvariantCulture,
+                result: out var courseId);
+            if (!parsed || courseId <= 1)
+            {
+                errors.Add("Moodle:CourseId must be an integer greater than 1.");
+                hasCourseIdError = true;
+            }
+            else
+            {
+                builder.CourseId = courseId;
+            }
+        }
+        builder.Section = ResolveConfiguredSectionSelector(errors);
+        return hasCourseIdError;
+    }
+
+    private void ApplyCliOverrides(
+        MoodleApplyBuilder builder,
+        MoodleApplyArguments arguments,
+        ref bool hasCourseIdError,
+        List<string> errors)
+    {
+        if (state.MoodleBaseUrlOverride is not null)
+        {
+            builder.BaseUrl = state.MoodleBaseUrlOverride;
+        }
+        if (state.MoodleUsernameOverride is not null)
+        {
+            builder.Username = state.MoodleUsernameOverride;
+        }
+        if (state.MoodleStorageStatePathOverride is not null)
+        {
+            builder.StorageStatePath = state.MoodleStorageStatePathOverride;
+        }
+
+        if (arguments.Course is not null)
+        {
+            if (arguments.Course <= 1)
+            {
+                errors.Add("--course must be an integer greater than 1.");
+                hasCourseIdError = true;
+            }
+            else
+            {
+                builder.CourseId = arguments.Course.Value;
+            }
+        }
+
+        var cliSection = TryResolveCliSectionSelector(arguments, errors);
+        if (cliSection.HasValue)
+        {
+            builder.Section = cliSection.Value;
+        }
+
+        if (arguments.QuestionBank is not null)
+        {
+            builder.QuestionBank = arguments.QuestionBank;
+        }
+
+        if (arguments.Title is not null)
+        {
+            builder.Title = arguments.Title;
+        }
+
+        if (arguments.Duration is not null)
+        {
+            var parsed = TimeSpan.TryParse(arguments.Duration, CultureInfo.InvariantCulture, out var duration);
+            if (!parsed || !QuizTimeLimit.IsValid(duration))
+            {
+                errors.Add("--duration must be a positive time span in whole seconds, e.g. 01:30:00.");
+            }
+            else
+            {
+                builder.QuizSettings = builder.QuizSettings with
+                {
+                    TimeLimit = new QuizTimeLimit(duration),
+                };
+            }
+        }
+
+        if (arguments.Headed)
+        {
+            builder.Headed = true;
+        }
+
+        if (arguments.OnExistingCategory is not null)
+        {
+            builder.ConflictPolicy = WithResolution(
+                builder.ConflictPolicy,
+                ConflictKind.ExistingCategory,
+                arguments.OnExistingCategory,
+                errors);
+        }
+        if (arguments.OnDuplicateQuestions is not null)
+        {
+            builder.ConflictPolicy = WithResolution(
+                builder.ConflictPolicy,
+                ConflictKind.DuplicateQuestions,
+                arguments.OnDuplicateQuestions,
+                errors);
+        }
+        if (arguments.OnExistingQuiz is not null)
+        {
+            builder.ConflictPolicy = WithResolution(
+                builder.ConflictPolicy,
+                ConflictKind.ExistingQuiz,
+                arguments.OnExistingQuiz,
+                errors);
+        }
+
+        if (arguments.Diagnostics is not null)
+        {
+            builder.DiagnosticsDirectory = arguments.Diagnostics;
+        }
+    }
+
+    private static List<string> ResolveTitles(
+        MoodleApplyBuilder builder,
+        Quiz quiz,
+        IReadOnlyList<Language> languages,
+        bool titleFromCli,
+        List<string> errors)
+    {
+        var titles = new List<string>(languages.Count);
+        if (builder.Title is not null)
+        {
+            if (string.IsNullOrWhiteSpace(builder.Title))
+            {
+                var blankTitleError = titleFromCli
+                    ? "--title must not be empty or whitespace."
+                    : "Moodle quiz Title must not be empty or whitespace.";
+                errors.Add(blankTitleError);
+                return titles;
+            }
+            if (languages.Count > 1)
+            {
+                var multilingualTitleError = titleFromCli
+                    ? "--title needs --language for a multilingual quiz."
+                    : "Static Title cannot be used for a multilingual quiz; use TitleFunc or pass --language.";
+                errors.Add(multilingualTitleError);
+                return titles;
+            }
+            foreach (var _ in languages)
+            {
+                titles.Add(builder.Title);
+            }
+            return titles;
+        }
+
+        if (builder.TitleFunc is not null)
+        {
+            var hadBlankTitle = false;
+            foreach (var language in languages)
+            {
+                var computed = builder.TitleFunc(quiz, language);
+                if (string.IsNullOrWhiteSpace(computed))
+                {
+                    errors.Add($"TitleFunc returned an empty or whitespace title for language '{language}'.");
+                    hadBlankTitle = true;
+                    continue;
+                }
+                titles.Add(computed);
+            }
+            if (!hadBlankTitle && languages.Count > 1)
+            {
+                CheckDuplicateTitles(languages: languages, titles: titles, errors: errors);
+            }
+            return titles;
+        }
+
+        foreach (var language in languages)
+        {
+            titles.Add(MoodleApplyRequest.DefaultQuizTitle(quiz, language));
+        }
+        return titles;
+    }
+
+    private static void CheckDuplicateTitles(
+        IReadOnlyList<Language> languages,
+        IReadOnlyList<string> titles,
+        List<string> errors)
+    {
+        for (var current = 1; current < languages.Count; current++)
+        {
+            for (var previous = 0; previous < current; previous++)
+            {
+                if (ApplyPlanner.TitlesEqual(first: titles[previous], second: titles[current]))
+                {
+                    var duplicateMessage =
+                        $"Languages '{languages[previous]}' and '{languages[current]}' produce the same Moodle Quiz title '{titles[current]}'. Return distinct titles from TitleFunc or pass --language.";
+                    errors.Add(duplicateMessage);
+                    break;
+                }
+            }
+        }
+    }
+
+    private static MoodleSectionSelector? TryResolveCliSectionSelector(
+        MoodleApplyArguments arguments,
+        List<string> errors)
     {
         var cliOptionCount = 0;
         if (arguments.Section is not null)
@@ -254,7 +511,7 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         if (cliOptionCount > 1)
         {
             errors.Add("Specify at most one of --section, --section-id, or --section-name.");
-            return MoodleSectionSelector.Default;
+            return null;
         }
         if (cliOptionCount == 1)
         {
@@ -270,9 +527,8 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
             {
                 return MoodleSectionSelector.ByName(arguments.SectionName);
             }
-            return MoodleSectionSelector.Default;
         }
-        return ResolveConfiguredSectionSelector(errors);
+        return null;
     }
 
     private MoodleSectionSelector ResolveConfiguredSectionSelector(List<string> errors)
@@ -367,55 +623,6 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         return false;
     }
 
-    private int? ResolveCourseId(MoodleApplyArguments arguments, List<string> errors)
-    {
-        if (arguments.Course is not null)
-        {
-            if (arguments.Course <= 1)
-            {
-                errors.Add("--course must be an integer greater than 1.");
-                return null;
-            }
-            return arguments.Course;
-        }
-        var configured = state.Configuration["Moodle:CourseId"];
-        if (string.IsNullOrWhiteSpace(configured))
-        {
-            errors.Add("Set the Moodle course id with --course or Moodle:CourseId.");
-            return null;
-        }
-        var parsed = int.TryParse(
-            s: configured,
-            style: NumberStyles.Integer,
-            provider: CultureInfo.InvariantCulture,
-            result: out var courseId);
-        if (!parsed || courseId <= 1)
-        {
-            errors.Add("Moodle:CourseId must be an integer greater than 1.");
-            return null;
-        }
-        return courseId;
-    }
-
-    private MoodleQuizSettings QuizSettings(MoodleApplyArguments arguments, List<string> errors)
-    {
-        var settings = state.MoodleQuizSettings[arguments.Quiz];
-        if (arguments.Duration is null)
-        {
-            return settings;
-        }
-        var parsed = TimeSpan.TryParse(arguments.Duration, CultureInfo.InvariantCulture, out var duration);
-        if (!parsed || !QuizTimeLimit.IsValid(duration))
-        {
-            errors.Add("--duration must be a positive time span in whole seconds, e.g. 01:30:00.");
-            return settings;
-        }
-        return settings with
-        {
-            TimeLimit = new QuizTimeLimit(duration),
-        };
-    }
-
     private static IReadOnlyList<Language> Languages(MoodleApplyArguments arguments, Quiz quiz, List<string> errors)
     {
         if (arguments.Language is null)
@@ -431,32 +638,38 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         return [language];
     }
 
-    private MoodleConnectionOptions CreateConnectionOptions(MoodleApplyArguments arguments, List<string> errors)
+    private static MoodleConnectionOptions BuildConnectionOptions(MoodleApplyBuilder builder, List<string> errors)
     {
-        var configuration = state.Configuration;
-        var configuredBaseUrl = configuration["Moodle:BaseUrl"];
-        if (!Uri.TryCreate(configuredBaseUrl, UriKind.Absolute, out var baseUrl)
+        if (!Uri.TryCreate(builder.BaseUrl, UriKind.Absolute, out var baseUrl)
             || !MoodleConnectionOptions.IsValidBaseUrl(baseUrl))
         {
-            errors.Add("Set Moodle:BaseUrl (or --moodle-base-url) to an http(s) Moodle site root without query or fragment.");
+            errors.Add("Set Moodle:BaseUrl (or --moodle-base-url / ConfigureMoodle) to an http(s) Moodle site root without query or fragment.");
             baseUrl = new Uri("https://moodle.example.invalid/");
         }
-        var configuredStorageStatePath = configuration["Moodle:StorageStatePath"];
-        var storageStatePath = string.IsNullOrWhiteSpace(configuredStorageStatePath)
+        var storageStatePath = string.IsNullOrWhiteSpace(builder.StorageStatePath)
             ? DefaultStorageStatePath(baseUrl)
-            : configuredStorageStatePath;
-        var diagnostics = arguments.Diagnostics
-            ?? NonEmpty(configuration["Moodle:DiagnosticsDirectory"])
+            : builder.StorageStatePath;
+        var diagnostics = NonEmpty(builder.DiagnosticsDirectory)
             ?? MoodleConnectionOptions.DefaultDiagnosticsDirectory;
         return new MoodleConnectionOptions
         {
             BaseUrl = baseUrl,
             StorageStatePath = storageStatePath,
-            Username = configuration["Moodle:Username"] ?? "",
-            Password = configuration["Moodle:Password"] ?? "",
-            Headed = arguments.Headed,
+            Username = builder.Username ?? "",
+            Password = builder.Password ?? "",
+            Headed = builder.Headed,
             DiagnosticsDirectory = diagnostics,
-            BrowserExecutablePath = configuration["Moodle:BrowserExecutablePath"] ?? "",
+            BrowserExecutablePath = builder.BrowserExecutablePath ?? "",
+        };
+    }
+
+    private static MoodleConnectionOptions PlaceholderConnectionOptions()
+    {
+        var baseUrl = new Uri("https://moodle.example.invalid/");
+        return new MoodleConnectionOptions
+        {
+            BaseUrl = baseUrl,
+            StorageStatePath = DefaultStorageStatePath(baseUrl),
         };
     }
 

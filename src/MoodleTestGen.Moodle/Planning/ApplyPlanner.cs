@@ -482,7 +482,7 @@ public static class ApplyPlanner
     }
 
     /// <summary>Moodle Quiz titles match after trimming, ignoring case.</summary>
-    internal static bool TitlesEqual(string first, string second)
+    public static bool TitlesEqual(string first, string second)
     {
         var firstTrimmed = first.Trim();
         var secondTrimmed = second.Trim();

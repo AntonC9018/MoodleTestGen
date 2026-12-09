@@ -7,13 +7,16 @@ using static Anton.Utilities.RichText.RichTextFactory;
 var app = MoodleTestGenApp.CreateBuilder(args);
 
 // Settings that `moodle apply` gives the new Moodle Quiz; --duration overrides the time limit.
-var moodleSettings = new MoodleQuizSettings
-{
-    TimeLimit = new QuizTimeLimit(TimeSpan.FromMinutes(30)),
-    Attempts = QuizAttemptLimit.Single,
-    ShuffleQuestions = true,
-};
-app.AddQuiz("arithmetic", configure: ConfigureArithmetic, moodleSettings: moodleSettings);
+app.AddQuiz(name: "arithmetic", configure: ConfigureArithmetic)
+    .ConfigureMoodle(moodle =>
+    {
+        moodle.QuizSettings = new MoodleQuizSettings
+        {
+            TimeLimit = new QuizTimeLimit(TimeSpan.FromMinutes(30)),
+            Attempts = QuizAttemptLimit.Single,
+            ShuffleQuestions = true,
+        };
+    });
 return await app.RunAsync();
 
 static void ConfigureArithmetic(QuizBuilder quiz)
