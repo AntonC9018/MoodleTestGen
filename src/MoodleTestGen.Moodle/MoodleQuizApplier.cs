@@ -113,12 +113,14 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
     {
         ValidateAndClaimPlanForApply(plan, cancellationToken);
         var request = plan.Request;
+        Debug.Assert(plan.Section.HasValue, "A ready ApplyPlan must have a resolved course section.");
+        var resolvedSection = plan.Section.ValueOrThrow.Number;
         var resolved = await ImportAndResolveAsync(plan, cancellationToken);
         var createdQuiz = await RunStepAsync(
             MoodleApplyStep.CreateQuiz,
             () => new QuizSettingsPage(_session).CreateAsync(
                 course: request.CourseId,
-                section: request.Section,
+                section: resolvedSection,
                 title: plan.QuizTitle,
                 settings: request.Settings),
             cancellationToken);
@@ -225,11 +227,16 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             MoodleApplyStep.ReadQuizzes,
             () => ReadQuizzesAsync(request.CourseId, targets.QuizTitle, cancellationToken),
             cancellationToken);
+        var sections = await RunStepAsync(
+            MoodleApplyStep.ReadSections,
+            () => new CoursePage(_session).ReadSectionsAsync(request.CourseId, cancellationToken),
+            cancellationToken);
         return new PreflightSnapshot(
             Course: categories.Course,
             Categories: categories.Categories,
             Questions: questions,
-            Quizzes: quizzes);
+            Quizzes: quizzes,
+            Sections: sections);
     }
 
     /// <summary>Only categories that the apply targets are read; questions elsewhere cannot conflict.</summary>

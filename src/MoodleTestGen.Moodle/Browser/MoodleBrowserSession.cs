@@ -238,6 +238,16 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
         await ExpectPageAsync(expectedPageId, cancellationToken);
     }
 
+    /// <summary>Opens a page, verifies that its body id starts with <paramref name="expectedPageIdPrefix"/>, and returns that body id.</summary>
+    public async Task<string> GotoPagePrefixAsync(
+        string relativeUrl,
+        string expectedPageIdPrefix,
+        CancellationToken cancellationToken = default)
+    {
+        await NavigateAsync(relativeUrl, cancellationToken);
+        return await ExpectPagePrefixAsync(expectedPageIdPrefix, cancellationToken);
+    }
+
     /// <summary>Clicks something that loads a new document, and waits until it has settled.</summary>
     public async Task ClickAndWaitForNavigationAsync(
         ILocator target,
@@ -297,17 +307,9 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
 
     public async Task ExpectPageAsync(string expectedPageId, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (expectedPageId != MoodleSelectors.PageIds.Login && IsSessionExpiredUrl(Page.Url))
-        {
-            throw new MoodleAutomationException(MoodleProblem.SessionExpired, detail: "");
-        }
-        var fatalError = Page.Locator(MoodleSelectors.Page.FatalError);
-        if (await TaskCancellation.AwaitAsync(fatalError.CountAsync(), cancellationToken) > 0)
-        {
-            var message = await TaskCancellation.AwaitAsync(fatalError.First.InnerTextAsync(), cancellationToken);
-            throw new MoodleAutomationException(MoodleProblem.MoodleError, detail: message.Trim());
-        }
+        await EnsureAuthenticatedAndNoFatalErrorAsync(
+            allowLoginPage: expectedPageId == MoodleSelectors.PageIds.Login,
+            cancellationToken: cancellationToken);
         var bodySelector = MoodleSelectors.Page.Body(expectedPageId);
         var expectedBody = Page.Locator(bodySelector);
         if (await TaskCancellation.AwaitAsync(expectedBody.CountAsync(), cancellationToken) == 0)
@@ -316,6 +318,38 @@ internal sealed class MoodleBrowserSession : IAsyncDisposable
                 Page.Locator("body").GetAttributeAsync("id"),
                 cancellationToken);
             throw new MoodleAutomationException(MoodleProblem.UnexpectedPage, detail: actualPageId ?? "");
+        }
+    }
+
+    public async Task<string> ExpectPagePrefixAsync(
+        string expectedPageIdPrefix,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureAuthenticatedAndNoFatalErrorAsync(allowLoginPage: false, cancellationToken: cancellationToken);
+        var actualPageId = await TaskCancellation.AwaitAsync(
+            Page.Locator("body").GetAttributeAsync("id"),
+            cancellationToken) ?? "";
+        if (!actualPageId.StartsWith(expectedPageIdPrefix, StringComparison.Ordinal))
+        {
+            throw new MoodleAutomationException(MoodleProblem.UnexpectedPage, detail: actualPageId);
+        }
+        return actualPageId;
+    }
+
+    private async Task EnsureAuthenticatedAndNoFatalErrorAsync(
+        bool allowLoginPage,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!allowLoginPage && IsSessionExpiredUrl(Page.Url))
+        {
+            throw new MoodleAutomationException(MoodleProblem.SessionExpired, detail: "");
+        }
+        var fatalError = Page.Locator(MoodleSelectors.Page.FatalError);
+        if (await TaskCancellation.AwaitAsync(fatalError.CountAsync(), cancellationToken) > 0)
+        {
+            var message = await TaskCancellation.AwaitAsync(fatalError.First.InnerTextAsync(), cancellationToken);
+            throw new MoodleAutomationException(MoodleProblem.MoodleError, detail: message.Trim());
         }
     }
 

@@ -15,9 +15,13 @@ if (plan.IsReady)
 
 - `MoodleConnectionOptions`: site root, session file, optional username and password, `Headed`,
   diagnostics directory and an optional browser executable.
-- `MoodleApplyRequest`: the Quiz, language, course, Moodle Quiz title, course section,
-  `MoodleQuizSettings` and `ConflictPolicy`.
-- `ApplyPlan`: what preflight found and what the apply will do, including `Conflicts`.
+- `MoodleApplyRequest`: the Quiz, language, course, Moodle Quiz title, target course section
+  (`MoodleSectionSelector` by 0-based `MoodleCourseSection` number, database `MoodleSectionId`,
+  or section name), `MoodleQuizSettings` and `ConflictPolicy`. Section names match
+  case-insensitively after trimming and collapsing whitespace runs; missing or ambiguous sections
+  block the plan before any mutation.
+- `ApplyPlan`: what preflight found and what the apply will do, including `Conflicts`, `Blockers`,
+  and the resolved `Section`.
 - `MoodleApplyException`: the failed `MoodleApplyStep`, whether Moodle may already be changed, and
   the diagnostics bundle directory.
 

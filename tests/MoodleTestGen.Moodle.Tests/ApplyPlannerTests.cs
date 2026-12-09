@@ -566,4 +566,152 @@ public sealed class ApplyPlannerTests
         Assert.Contains(expectedSubstring: "ro", actualString: collision);
         Assert.Contains(expectedSubstring: "--title", actualString: collision);
     }
+
+    [Fact]
+    public void SectionSelectionResolvesByNumberIdAndName()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var moodle = new Fixtures();
+        var generalId = moodle.Section(number: 0, name: "General", id: 12);
+        var midtermId = moodle.Section(number: 2, name: "Week 2:\u00A0 Midterm  Exam", id: 45);
+        var snapshot = moodle.Snapshot();
+
+        var numberRequest = Fixtures.Request(quiz, section: new MoodleCourseSection(0));
+        var byNumber = ApplyPlanner.Plan(numberRequest, snapshot);
+        var idRequest = Fixtures.Request(quiz, section: midtermId);
+        var byId = ApplyPlanner.Plan(idRequest, snapshot);
+        var nameSelector = MoodleSectionSelector.ByName("  week 2:   midterm exam ");
+        var nameRequest = Fixtures.Request(quiz, section: nameSelector);
+        var byName = ApplyPlanner.Plan(nameRequest, snapshot);
+
+        Assert.True(byNumber.IsReady);
+        Assert.True(byNumber.Section.HasValue);
+        Assert.Equal(expected: 0, actual: byNumber.Section.ValueOrThrow.Number.Value);
+        Assert.Equal(expected: generalId, actual: byNumber.Section.ValueOrThrow.Id.ValueOrThrow);
+        Assert.Equal(expected: "General", actual: byNumber.Section.ValueOrThrow.Name);
+
+        Assert.True(byId.IsReady);
+        Assert.True(byId.Section.HasValue);
+        Assert.Equal(expected: 2, actual: byId.Section.ValueOrThrow.Number.Value);
+        Assert.Equal(expected: midtermId, actual: byId.Section.ValueOrThrow.Id.ValueOrThrow);
+        Assert.Equal(expected: "Week 2: Midterm Exam", actual: byId.Section.ValueOrThrow.Name);
+
+        Assert.True(byName.IsReady);
+        Assert.True(byName.Section.HasValue);
+        Assert.Equal(expected: 2, actual: byName.Section.ValueOrThrow.Number.Value);
+        Assert.Equal(expected: midtermId, actual: byName.Section.ValueOrThrow.Id.ValueOrThrow);
+        Assert.Equal(expected: "Week 2: Midterm Exam", actual: byName.Section.ValueOrThrow.Name);
+    }
+
+    [Fact]
+    public void MissingSectionByNumberIdOrNameBlocksWithAvailableSections()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var moodle = new Fixtures();
+        moodle.Section(number: 0, name: "General", id: 12);
+        moodle.Section(number: 1, name: "Topic 1", id: 13);
+        var snapshot = moodle.Snapshot();
+
+        var missingNumberRequest = Fixtures.Request(quiz, section: new MoodleCourseSection(5));
+        var missingNumber = ApplyPlanner.Plan(missingNumberRequest, snapshot);
+        var missingIdRequest = Fixtures.Request(quiz, section: new MoodleSectionId(999));
+        var missingId = ApplyPlanner.Plan(missingIdRequest, snapshot);
+        var missingNameSelector = MoodleSectionSelector.ByName("Final Exam");
+        var missingNameRequest = Fixtures.Request(quiz, section: missingNameSelector);
+        var missingName = ApplyPlanner.Plan(missingNameRequest, snapshot);
+
+        foreach (var plan in new[] { missingNumber, missingId, missingName })
+        {
+            Assert.False(plan.IsReady);
+            Assert.False(plan.Section.HasValue);
+            var blocker = Assert.Single(plan.Blockers);
+            Assert.Equal(expected: ApplyBlockerKind.SectionNotFound, actual: blocker.Kind);
+            Assert.Contains(expectedSubstring: "0 (id 12, 'General')", actualString: blocker.Message);
+            Assert.Contains(expectedSubstring: "1 (id 13, 'Topic 1')", actualString: blocker.Message);
+        }
+        Assert.Contains(expectedSubstring: "section 5", actualString: missingNumber.Blockers[0].Message);
+        Assert.Contains(expectedSubstring: "id 999", actualString: missingId.Blockers[0].Message);
+        Assert.Contains(expectedSubstring: "'Final Exam'", actualString: missingName.Blockers[0].Message);
+    }
+
+    [Fact]
+    public void EmptySnapshotSectionsAllowsByNumberAndBlocksByIdOrName()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var snapshot = new Fixtures().Snapshot();
+
+        var numberRequest = Fixtures.Request(quiz, section: new MoodleCourseSection(3));
+        var byNumber = ApplyPlanner.Plan(numberRequest, snapshot);
+        var idRequest = Fixtures.Request(quiz, section: new MoodleSectionId(42));
+        var byId = ApplyPlanner.Plan(idRequest, snapshot);
+        var nameSelector = MoodleSectionSelector.ByName("General");
+        var nameRequest = Fixtures.Request(quiz, section: nameSelector);
+        var byName = ApplyPlanner.Plan(nameRequest, snapshot);
+
+        Assert.True(byNumber.IsReady);
+        Assert.True(byNumber.Section.HasValue);
+        Assert.Equal(expected: 3, actual: byNumber.Section.ValueOrThrow.Number.Value);
+        Assert.False(byNumber.Section.ValueOrThrow.Id.HasValue);
+        Assert.Equal(expected: "", actual: byNumber.Section.ValueOrThrow.Name);
+
+        foreach (var blocked in new[] { byId, byName })
+        {
+            Assert.False(blocked.IsReady);
+            Assert.False(blocked.Section.HasValue);
+            var blocker = Assert.Single(blocked.Blockers);
+            Assert.Equal(expected: ApplyBlockerKind.SectionNotFound, actual: blocker.Kind);
+            Assert.Contains(expectedSubstring: "no course sections were read", actualString: blocker.Message);
+        }
+    }
+
+    [Fact]
+    public void AmbiguousSectionNameBlocksAndListsMatchingSections()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var moodle = new Fixtures();
+        moodle.Section(number: 0, name: "General", id: 12);
+        moodle.Section(number: 1, name: "Midterm", id: 13);
+        moodle.Section(number: 3, name: "  midterm  ", id: 15);
+        var snapshot = moodle.Snapshot();
+
+        var selector = MoodleSectionSelector.ByName("Midterm");
+        var request = Fixtures.Request(quiz, section: selector);
+        var plan = ApplyPlanner.Plan(request, snapshot);
+
+        Assert.False(plan.IsReady);
+        Assert.False(plan.Section.HasValue);
+        var blocker = Assert.Single(plan.Blockers);
+        Assert.Equal(expected: ApplyBlockerKind.AmbiguousSectionName, actual: blocker.Kind);
+        Assert.Contains(expectedSubstring: "1 (id 13, 'Midterm')", actualString: blocker.Message);
+        Assert.Contains(expectedSubstring: "3 (id 15, 'midterm')", actualString: blocker.Message);
+        Assert.Contains(expectedSubstring: "--section", actualString: blocker.Message);
+        Assert.Contains(expectedSubstring: "--section-id", actualString: blocker.Message);
+    }
+
+    [Fact]
+    public void ReportShowsResolvedAndUnresolvedSections()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var moodle = new Fixtures();
+        moodle.Section(number: 0, name: "General", id: 12);
+        moodle.Section(number: 2, name: "Midterm", id: 45);
+        var snapshot = moodle.Snapshot();
+
+        var resolvedSelector = MoodleSectionSelector.ByName("Midterm");
+        var resolvedRequest = Fixtures.Request(quiz, section: resolvedSelector);
+        var resolvedPlan = ApplyPlanner.Plan(resolvedRequest, snapshot);
+        var unresolvedSelector = MoodleSectionSelector.ByName("Missing");
+        var unresolvedRequest = Fixtures.Request(quiz, section: unresolvedSelector);
+        var unresolvedPlan = ApplyPlanner.Plan(unresolvedRequest, snapshot);
+        var numberOnlyRequest = Fixtures.Request(quiz, section: new MoodleCourseSection(1));
+        var numberOnlyPlan = ApplyPlanner.Plan(numberOnlyRequest, new Fixtures().Snapshot());
+
+        var resolvedReport = ApplyPlanReport.Render(resolvedPlan);
+        var unresolvedReport = ApplyPlanReport.Render(unresolvedPlan);
+        var numberOnlyReport = ApplyPlanReport.Render(numberOnlyPlan);
+
+        Assert.Contains(expectedSubstring: "section: 2 (id 45, 'Midterm')", actualString: resolvedReport);
+        Assert.Contains(expectedSubstring: "section: unresolved (section named 'Missing')", actualString: unresolvedReport);
+        Assert.Contains(expectedSubstring: "section: 1", actualString: numberOnlyReport);
+    }
 }

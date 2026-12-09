@@ -96,6 +96,9 @@ internal static class MoodleSelectors
         public const string QuizForm = "page-mod-quiz-mod";
         public const string QuizView = "page-mod-quiz-view";
         public const string QuizEdit = "page-mod-quiz-edit";
+        public const string CourseViewPrefix = "page-course-view-";
+        public const string CourseViewTopics = "page-course-view-topics";
+        public const string CourseViewWeeks = "page-course-view-weeks";
     }
 
     /// <summary>lib/templates/loginform.mustache.</summary>
@@ -107,6 +110,113 @@ internal static class MoodleSelectors
         public const string Submit = "#loginbtn";
         public const string ErrorMessage = "#loginerrormessage";
         public const string Captcha = ".login-form-recaptcha";
+    }
+
+    /// <summary>course/view.php with course/format/templates/local/content/section.mustache.</summary>
+    internal static class Course
+    {
+        public const string SectionItems = "#region-main li[data-for=\"section\"]";
+        public const string FallbackSectionItems = "#region-main li.section[id^=\"section-\"]";
+        public const string SectionListContainer = "#region-main [data-for=\"course_sectionlist\"]";
+
+        /// <summary>
+        /// Reads every rendered course section inside <c>#region-main</c>.
+        /// In Moodle 4.1–4.5 <c>section.mustache</c>, <c>data-number</c> and <c>data-sectionid</c>
+        /// hold the 0-based section number while <c>data-id</c> holds <c>course_sections.id</c>.
+        /// Moodle 4.5 also sets <c>data-sectionname</c>; 4.1–4.4 fall back to the section's heading.
+        /// </summary>
+        public const string ReadSectionsScript = """
+            (items) => {
+                const parseNonNegativeInt = (value) => {
+                    if (value === null || value === undefined || value === '') {
+                        return -1;
+                    }
+                    const parsed = Number(value);
+                    return Number.isInteger(parsed) && parsed >= 0 ? parsed : -1;
+                };
+                const parsePositiveInt = (value) => {
+                    const parsed = parseNonNegativeInt(value);
+                    return parsed > 0 ? parsed : 0;
+                };
+                const parseIdFromHref = (href) => {
+                    try {
+                        const url = new URL(href, document.baseURI);
+                        if (url.pathname.endsWith('/course/section.php')) {
+                            return parsePositiveInt(url.searchParams.get('id'));
+                        }
+                    } catch {
+                    }
+                    return 0;
+                };
+                const cleanText = (element) => {
+                    if (!element) {
+                        return '';
+                    }
+                    const clone = element.cloneNode(true);
+                    clone.querySelectorAll(
+                        '.quickediticon, .accesshide, .sr-only, .sectionbadges, [data-region="sectionbadges"], .section_action_menu, .section-collapsemenu'
+                    ).forEach(node => node.remove());
+                    return clone.textContent ?? '';
+                };
+                const findOwnHeader = (item) => {
+                    return item.querySelector(':scope > .section-item > .course-section-header')
+                        ?? item.querySelector(':scope > .course-section-header')
+                        ?? item;
+                };
+                const rows = [];
+                for (const item of items) {
+                    let number = parseNonNegativeInt(item.dataset.number);
+                    if (number < 0) {
+                        number = parseNonNegativeInt(item.dataset.sectionid);
+                    }
+                    if (number < 0 && item.id?.startsWith('section-')) {
+                        number = parseNonNegativeInt(item.id.substring('section-'.length));
+                    }
+
+                    const ownHeader = findOwnHeader(item);
+                    let id = parsePositiveInt(item.dataset.id);
+                    if (id <= 0) {
+                        id = parsePositiveInt(ownHeader.dataset?.id);
+                    }
+                    if (id <= 0) {
+                        const titleWithId = ownHeader.querySelector(
+                            '[data-for="section_title"][data-id], [id^="sectionid-"][id$="-title"]');
+                        if (titleWithId) {
+                            id = parsePositiveInt(titleWithId.dataset?.id);
+                            if (id <= 0 && titleWithId.id?.startsWith('sectionid-') && titleWithId.id.endsWith('-title')) {
+                                const middle = titleWithId.id.slice('sectionid-'.length, -'-title'.length);
+                                id = parsePositiveInt(middle);
+                            }
+                        }
+                    }
+                    if (id <= 0) {
+                        const sectionLink = ownHeader.querySelector('a[href*="section.php"]');
+                        if (sectionLink) {
+                            id = parseIdFromHref(sectionLink.href);
+                        }
+                    }
+
+                    let name = item.dataset.sectionname ?? '';
+                    if (!name.trim()) {
+                        const heading = (id > 0 ? item.querySelector(`#sectionid-${id}-title`) : null)
+                            ?? ownHeader.querySelector('.sectionname')
+                            ?? ownHeader.querySelector('h1, h2, h3, h4, [data-for="section_title"]');
+                        name = cleanText(heading);
+                    }
+                    if (!name.trim()) {
+                        const toggler = ownHeader.querySelector('a[aria-label]');
+                        name = toggler?.getAttribute('aria-label') ?? '';
+                    }
+                    if (!name.trim() && id > 0) {
+                        const courseIndexTitle = document.querySelector(
+                            `#course-index-section-${id} [data-for="section_title"]`);
+                        name = cleanText(courseIndexTitle);
+                    }
+                    rows.push({ number, id, name });
+                }
+                return rows;
+            }
+            """;
     }
 
     /// <summary>mod/quiz/index.php: one row per quiz in the course.</summary>
