@@ -1,4 +1,4 @@
-using System.Globalization;
+using System.Diagnostics;
 using System.Text.Json;
 using Selectors = MoodleTestGen.Moodle.Browser.MoodleSelectors.QuestionBanks;
 
@@ -14,9 +14,6 @@ internal sealed record CourseQuestionBanks(
 /// </summary>
 internal sealed class QuestionBanksPage(MoodleBrowserSession session)
 {
-    /// <summary>Matches Moodle's <c>core_question\local\bank\question_bank_helper::BANK_NAME_MAX_LENGTH</c>.</summary>
-    internal const int MaxBankNameLength = QuestionBankNames.MaxLength;
-
     public async Task<CourseQuestionBanks> ReadAsync(
         MoodleCourseId courseId,
         CancellationToken cancellationToken = default)
@@ -44,12 +41,37 @@ internal sealed class QuestionBanksPage(MoodleBrowserSession session)
                 detail: "M.cfg.courseContextId is missing or non-positive.");
         }
         var course = new MoodleCourse(Id: courseId, Context: config.CourseContextId.ValueOrThrow);
+        var banks = await ReadBanksFromCurrentDomAsync(cancellationToken);
+        return new CourseQuestionBanks(Course: course, Banks: banks);
+    }
+
+    internal async Task<IReadOnlyList<ExistingQuestionBank>> ReadBanksFromCurrentDomAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var hasSharedContainer = await TaskCancellation.AwaitAsync(
+            session.Page.Locator(Selectors.SharedBanksContainer).CountAsync(),
+            cancellationToken) > 0;
+        if (!hasSharedContainer)
+        {
+            var hasEmptyAlert = await TaskCancellation.AwaitAsync(
+                session.Page.Locator(Selectors.EmptyBanksAlert).CountAsync(),
+                cancellationToken) > 0;
+            if (!hasEmptyAlert)
+            {
+                throw new MoodleAutomationException(MoodleProblem.UnrecognizedPage, detail: "Question Banks page");
+            }
+            return [];
+        }
         var items = session.Page.Locator(Selectors.BankItems);
         var payload = await TaskCancellation.AwaitAsync(
             items.EvaluateAllAsync<JsonElement>(Selectors.ReadSharedBanksScript),
             cancellationToken);
         var banks = ParseSharedBanks(payload);
-        return new CourseQuestionBanks(Course: course, Banks: banks);
+        if (banks.Count == 0)
+        {
+            throw new MoodleAutomationException(MoodleProblem.UnrecognizedPage, detail: "Shared Question Banks list");
+        }
+        return banks;
     }
 
     public async Task CreateAsync(
@@ -57,7 +79,9 @@ internal sealed class QuestionBanksPage(MoodleBrowserSession session)
         string name,
         CancellationToken cancellationToken = default)
     {
-        ValidateBankNameLength(name);
+        Debug.Assert(
+            name.Length <= QuestionBankNames.MaxLength,
+            "Planned Question Bank name must not exceed Moodle's 255-character limit.");
         await session.GotoAsync(
             relativeUrl: MoodleUrls.NewQuestionBank(courseId),
             expectedPageId: MoodleSelectors.PageIds.QuestionBankModEdit,
@@ -93,17 +117,6 @@ internal sealed class QuestionBanksPage(MoodleBrowserSession session)
         }
     }
 
-    internal static void ValidateBankNameLength(string name)
-    {
-        if (name.Length > MaxBankNameLength)
-        {
-            var detail = string.Create(
-                CultureInfo.InvariantCulture,
-                $"Question Bank name exceeds Moodle's {MaxBankNameLength}-character limit ({name.Length} characters).");
-            throw new MoodleAutomationException(MoodleProblem.MoodleError, detail: detail);
-        }
-    }
-
     internal static IReadOnlyList<ExistingQuestionBank> ParseSharedBanks(JsonElement rows)
     {
         var banks = new List<ExistingQuestionBank>();
@@ -111,17 +124,11 @@ internal sealed class QuestionBanksPage(MoodleBrowserSession session)
         foreach (var row in rows.EnumerateArray())
         {
             var cmidValue = row.GetProperty("cmid").GetInt32();
-            if (cmidValue <= 0)
-            {
-                continue;
-            }
+            Debug.Assert(cmidValue > 0, "ReadSharedBanksScript only emits positive integer cmids.");
             var id = new MoodleCourseModuleId(cmidValue);
             var rawName = row.GetProperty("name").GetString() ?? "";
             var name = QuestionBankNames.Normalize(rawName);
-            if (name.Length == 0)
-            {
-                continue;
-            }
+            Debug.Assert(name.Length > 0, "ReadSharedBanksScript only emits non-empty bank names.");
             if (!seen.Add(id))
             {
                 continue;

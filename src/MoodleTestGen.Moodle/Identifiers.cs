@@ -413,3 +413,24 @@ internal static class QuestionBankNames
     /// <summary>Shared Question Bank names match case-insensitively after whitespace normalization.</summary>
     public static bool Equal(string first, string second) => CourseSectionNames.Equal(first: first, second: second);
 }
+
+/// <summary>Normalized, case-insensitive lookup key for a shared Question Bank name.</summary>
+internal readonly record struct QuestionBankNameKey(string Normalized)
+{
+    public static QuestionBankNameKey Empty { get; } = new("");
+
+    public static QuestionBankNameKey From(string name)
+    {
+        return new QuestionBankNameKey(QuestionBankNames.Normalize(name));
+    }
+
+    public bool Equals(QuestionBankNameKey other)
+    {
+        return QuestionBankNames.Comparer.Equals(Normalized, other.Normalized);
+    }
+
+    public override int GetHashCode()
+    {
+        return QuestionBankNames.Comparer.GetHashCode(Normalized);
+    }
+}

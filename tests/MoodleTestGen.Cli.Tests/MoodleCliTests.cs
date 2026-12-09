@@ -731,7 +731,7 @@ public sealed class MoodleCliTests
                 ["Moodle:QuestionBank"] = "   ",
             },
             arguments: baseArgs);
-        Assert.Contains(blankConfigBank.Errors, error => error.Contains("QuestionBank", StringComparison.Ordinal));
+        Assert.Contains(blankConfigBank.Errors, error => error.Contains("Moodle:QuestionBank", StringComparison.Ordinal));
 
         var blankBuilderBank = TryCreateApplyInputs(
             configuration: [],

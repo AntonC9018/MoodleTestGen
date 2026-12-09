@@ -3,10 +3,20 @@ using Selectors = MoodleTestGen.Moodle.Browser.MoodleSelectors.Course;
 
 namespace MoodleTestGen.Moodle.Browser.Pages;
 
+internal sealed record CoursePageSummary(IReadOnlyList<ExistingSection> Sections, bool HasQuizActivities);
+
 /// <summary>Reads the course's sections (0-based number, database id, and rendered name) from <c>course/view.php</c>.</summary>
 internal sealed class CoursePage(MoodleBrowserSession session)
 {
     public async Task<IReadOnlyList<ExistingSection>> ReadSectionsAsync(
+        MoodleCourseId courseId,
+        CancellationToken cancellationToken = default)
+    {
+        var summary = await ReadCourseAsync(courseId, cancellationToken);
+        return summary.Sections;
+    }
+
+    public async Task<CoursePageSummary> ReadCourseAsync(
         MoodleCourseId courseId,
         CancellationToken cancellationToken = default)
     {
@@ -38,7 +48,10 @@ internal sealed class CoursePage(MoodleBrowserSession session)
                 throw new MoodleAutomationException(MoodleProblem.UnrecognizedPage, detail: "Course sections");
             }
         }
-        return sections;
+        var hasQuizActivities = await TaskCancellation.AwaitAsync(
+            session.Page.Locator(Selectors.QuizActivities).CountAsync(),
+            cancellationToken) > 0;
+        return new CoursePageSummary(Sections: sections, HasQuizActivities: hasQuizActivities);
     }
 
     internal static bool RequiresNonEmptySections(string bodyId, bool hasSectionListContainer)

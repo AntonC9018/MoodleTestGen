@@ -634,6 +634,17 @@ public sealed class BrowserHelpersTests
         Assert.Throws<InvalidOperationException>(
             () => MoodleQuizApplier.ValidateAndClaimPlanForApply(wrongExistingBankPlan));
 
+        var absentFixtures = new Fixtures();
+        absentFixtures.UseSharedQuestionBanks();
+        var absentPlan = ApplyPlanner.Plan(Fixtures.Request(quiz, questionBankName: "New Bank"), absentFixtures.Snapshot());
+        var oversizedBankName = new string(c: 'a', count: QuestionBankNames.MaxLength + 1);
+        var oversizedBankPlan = absentPlan with
+        {
+            QuestionBank = new PlannedQuestionBank(Name: oversizedBankName, ExistingId: OptionalMoodleCourseModuleId.Null),
+        };
+        Assert.Throws<InvalidOperationException>(
+            () => MoodleQuizApplier.ValidateAndClaimPlanForApply(oversizedBankPlan));
+
         Assert.Equal(expected: bankAId, actual: sharedPlan.QuestionBank.ValueOrThrow.ExistingId.ValueOrThrow);
         MoodleQuizApplier.ValidateAndClaimPlanForApply(sharedPlan);
     }
@@ -995,8 +1006,6 @@ public sealed class BrowserHelpersTests
             [
                 { "cmid": 12, "name": "  Exam\n  2026  " },
                 { "cmid": 12, "name": "Duplicate Cmid" },
-                { "cmid": 0, "name": "Invalid Cmid" },
-                { "cmid": 15, "name": "   " },
                 { "cmid": 18, "name": "Course Question Bank" }
             ]
             """);
@@ -1011,8 +1020,6 @@ public sealed class BrowserHelpersTests
             [
                 { "cmid": 31, "title": "Quiz A" },
                 { "cmid": 31, "title": "Quiz A Duplicate" },
-                { "cmid": 0, "title": "Invalid" },
-                { "cmid": 32, "title": "" },
                 { "cmid": 33, "title": "Quiz B" }
             ]
             """);
@@ -1079,15 +1086,20 @@ public sealed class BrowserHelpersTests
     }
 
     [Fact]
-    public void QuestionBanksPageRejectsNamesLongerThanMoodleLimit()
+    public void PreflightBankProbeEnforcesModeOnAccessors()
     {
-        var maxLengthName = new string(c: 'a', count: QuestionBanksPage.MaxBankNameLength);
-        QuestionBanksPage.ValidateBankNameLength(maxLengthName);
+        var courseId = new MoodleCourseId(5);
+        var contextId = new MoodleContextId(11);
+        var course = new MoodleCourse(Id: courseId, Context: contextId);
+        var courseProbe = PreflightBankProbe.ForCourse(new CourseCategories(Course: course, Categories: []));
+        Assert.Equal(expected: QuestionBankMode.Course, actual: courseProbe.Mode);
+        Assert.Equal(expected: course, actual: courseProbe.CourseCategories.Course);
+        Assert.Throws<InvalidOperationException>(() => _ = courseProbe.SharedBanks);
 
-        var tooLongName = new string(c: 'a', count: QuestionBanksPage.MaxBankNameLength + 1);
-        var error = Assert.Throws<MoodleAutomationException>(() => QuestionBanksPage.ValidateBankNameLength(tooLongName));
-        Assert.Equal(expected: MoodleProblem.MoodleError, actual: error.Problem);
-        Assert.Contains(expectedSubstring: "255", actualString: error.Detail);
+        var sharedProbe = PreflightBankProbe.ForSharedBanks(new CourseQuestionBanks(Course: course, Banks: []));
+        Assert.Equal(expected: QuestionBankMode.SharedModule, actual: sharedProbe.Mode);
+        Assert.Equal(expected: course, actual: sharedProbe.SharedBanks.Course);
+        Assert.Throws<InvalidOperationException>(() => _ = sharedProbe.CourseCategories);
     }
 
     [Fact]

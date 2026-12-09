@@ -46,7 +46,7 @@ internal sealed class QuizEditPage(MoodleBrowserSession session)
         return addMenus == 0;
     }
 
-    private const string SelectCategoryOptionScript = """
+    internal const string SelectCategoryOptionScript = """
         (select, categoryId) => {
             const target = String(categoryId);
             const options = Array.from(select.options);
@@ -63,7 +63,7 @@ internal sealed class QuizEditPage(MoodleBrowserSession session)
         }
         """;
 
-    private const string FilterConditionMatchesCategoryScript = """
+    internal const string FilterConditionMatchesCategoryScript = """
         ([selector, categoryId]) => {
             const element = document.querySelector(selector);
             if (!element) {
@@ -95,9 +95,7 @@ internal sealed class QuizEditPage(MoodleBrowserSession session)
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var editUrl = bankLocation.Kind == QuestionBankLocationKind.Course
-            ? MoodleUrls.QuizEdit(quiz, category)
-            : MoodleUrls.QuizEdit(quiz);
+        var editUrl = BankEditUrl(quiz, bankLocation, category);
         await OpenAddMenuAsync(editUrl, cancellationToken);
         var addFromBank = Page.Locator(Selectors.AddFromBank);
         await TaskCancellation.AwaitAsync(addFromBank.ClickAsync(), cancellationToken);
@@ -106,7 +104,7 @@ internal sealed class QuizEditPage(MoodleBrowserSession session)
             await SwitchModalBankAndSelectCategoryAsync(
                 bankId: bankLocation.ModuleId,
                 category: category,
-                isRandomModal: false,
+                readySelector: Selectors.BankModalForm,
                 cancellationToken: cancellationToken);
             var showAll = Page.Locator(Selectors.ModalShowAll);
             if (await TaskCancellation.AwaitAsync(showAll.CountAsync(), cancellationToken) > 0)
@@ -158,9 +156,7 @@ internal sealed class QuizEditPage(MoodleBrowserSession session)
         int count,
         CancellationToken cancellationToken)
     {
-        var editUrl = bankLocation.Kind == QuestionBankLocationKind.Course
-            ? MoodleUrls.QuizEdit(quiz, category)
-            : MoodleUrls.QuizEdit(quiz);
+        var editUrl = BankEditUrl(quiz, bankLocation, category);
         await OpenAddMenuAsync(editUrl, cancellationToken);
         var addRandom = Page.Locator(Selectors.AddRandom);
         await TaskCancellation.AwaitAsync(addRandom.ClickAsync(), cancellationToken);
@@ -169,7 +165,7 @@ internal sealed class QuizEditPage(MoodleBrowserSession session)
             await SwitchModalBankAndSelectCategoryAsync(
                 bankId: bankLocation.ModuleId,
                 category: category,
-                isRandomModal: true,
+                readySelector: Selectors.RandomCountDataFilter,
                 cancellationToken: cancellationToken);
         }
         var countSelect = Page.Locator($"{Selectors.RandomCountDataFilter}, {Selectors.RandomCountClassic}");
@@ -193,10 +189,22 @@ internal sealed class QuizEditPage(MoodleBrowserSession session)
         await session.SubmitAsync(Page.Locator(Selectors.RandomSubmitClassic), MoodleSelectors.PageIds.QuizEdit, cancellationToken);
     }
 
+    private static string BankEditUrl(
+        MoodleCourseModuleId quiz,
+        QuestionBankLocation bankLocation,
+        MoodleCategoryRef category)
+    {
+        if (bankLocation.Kind == QuestionBankLocationKind.Course)
+        {
+            return MoodleUrls.QuizEdit(quiz, category);
+        }
+        return MoodleUrls.QuizEdit(quiz);
+    }
+
     private async Task SwitchModalBankAndSelectCategoryAsync(
         MoodleCourseModuleId bankId,
         MoodleCategoryRef category,
-        bool isRandomModal,
+        string readySelector,
         CancellationToken cancellationToken)
     {
         var switchButton = Page.Locator(Selectors.SwitchBankButton);
@@ -216,7 +224,6 @@ internal sealed class QuizEditPage(MoodleBrowserSession session)
         };
         await TaskCancellation.AwaitAsync(bankLink.WaitForAsync(detachOptions), cancellationToken);
 
-        var readySelector = isRandomModal ? Selectors.RandomCountDataFilter : Selectors.BankModalForm;
         var readyElement = Page.Locator(readySelector);
         await TaskCancellation.AwaitAsync(readyElement.WaitForAsync(), cancellationToken);
         var attachedOptions = new LocatorWaitForOptions

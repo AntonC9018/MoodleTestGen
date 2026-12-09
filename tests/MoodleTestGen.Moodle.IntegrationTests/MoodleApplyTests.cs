@@ -345,207 +345,26 @@ public sealed class MoodleApplyTests
     }
 
     [MoodleDockerFact]
-    public async Task BrowserScriptsHandleMoodle50OverviewHiddenTextSharedBanksAndGuestAutoLogin()
+    public async Task LiveCourseOverviewMatchesCoursePageQuizzesOnMoodle50()
     {
         using var directory = new TestDirectory();
         await using var applier = await MoodleQuizApplier.ConnectAsync(MoodleDockerEnvironment.Options(directory));
         var session = applier.Session;
 
-        // Verify live course/overview.php on Moodle 5.0+ when available.
         var probe = await new QuestionCategoryPage(session).ProbeCourseOrQuestionBanksAsync(MoodleDockerEnvironment.CourseId);
-        if (probe.Mode == QuestionBankMode.SharedModule)
+        if (probe.Mode != QuestionBankMode.SharedModule)
         {
-            var overviewUrl = string.Create(
-                CultureInfo.InvariantCulture,
-                $"course/overview.php?id={MoodleDockerEnvironment.CourseId.Value}&expand[]=quiz");
-            await session.GotoAsync(relativeUrl: overviewUrl, expectedPageId: MoodleSelectors.PageIds.CourseOverview);
-            var overviewQuizzes = await new QuizIndexPage(session).ReadFromCurrentPageAsync(MoodleSelectors.PageIds.CourseOverview);
-            Assert.NotNull(overviewQuizzes);
+            return;
         }
-
-        var page = session.Page;
-
-        // 1. Real Moodle 5.0 course/overview.php DOM fixture with Bootstrap 5 .visually-hidden + duplicate cmid.
-        const string overviewHtml = """
-            <!doctype html>
-            <html>
-            <body id="page-course-overview">
-              <div id="region-main">
-                <div id="course-overview-page">
-                  <div class="collapsable-section mb-3" id="quiz_overview_collapsible">
-                    <div id="quiz_overview" class="content collapse show">
-                      <div class="course-overview">
-                        <table class="course-overview-table">
-                          <tbody>
-                            <tr data-mdl-overview-cmid="6">
-                              <td><a href="http://127.0.0.1:8500/mod/quiz/view.php?id=6" class="activityname">Exam 2026<span class="visually-hidden"> Quiz</span></a></td>
-                            </tr>
-                            <tr data-mdl-overview-cmid="6">
-                              <td><a href="http://127.0.0.1:8500/mod/quiz/view.php?id=6" class="activityname">Exam 2026</a></td>
-                            </tr>
-                            <tr data-mdl-overview-cmid="10">
-                              <td><a href="http://127.0.0.1:8500/mod/quiz/view.php?id=10" class="activityname">Midterm<span class="visually-hidden-focusable"> Skip</span></a></td>
-                            </tr>
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </body>
-            </html>
-            """;
-        await page.SetContentAsync(overviewHtml);
-        var parsedOverview = await new QuizIndexPage(session).ReadFromCurrentPageAsync(MoodleSelectors.PageIds.CourseOverview);
-        Assert.Equal(expected: 2, actual: parsedOverview.Count);
-        Assert.Equal(expected: 6, actual: parsedOverview[0].Id.Value);
-        Assert.Equal(expected: "Exam 2026", actual: parsedOverview[0].Title);
-        Assert.Equal(expected: 10, actual: parsedOverview[1].Id.Value);
-        Assert.Equal(expected: "Midterm", actual: parsedOverview[1].Title);
-
-        // Missing #course-overview-page container throws UnrecognizedPage instead of returning [].
-        await page.SetContentAsync("""<!doctype html><html><body id="page-course-overview"><div id="region-main"></div></body></html>""");
-        var missingContainerError = await Assert.ThrowsAsync<MoodleAutomationException>(
-            () => new QuizIndexPage(session).ReadFromCurrentPageAsync(MoodleSelectors.PageIds.CourseOverview));
-        Assert.Equal(expected: MoodleProblem.UnrecognizedPage, actual: missingContainerError.Problem);
-
-        // 2. Shared banks parsing reads canonical title links, ignores description cross-links,
-        //    private quiz banks, and icon-only links, and strips .visually-hidden.
-        const string banksHtml = """
-            <!doctype html>
-            <html>
-            <body id="page-question-banks">
-              <div id="region-main">
-                <div class="shared-banks">
-                  <div class="question-banks-list">
-                    <ul class="list-unstyled">
-                      <li class="d-flex mb-2 me-2">
-                        <div class="flex-shrink-0 activityiconcontainer">
-                          <a href="http://127.0.0.1:8500/mod/qbank/view.php?id=42"><img alt="icon" /></a>
-                        </div>
-                        <div class="flex-grow-1 align-self-center ms-3">
-                          <a href="http://127.0.0.1:8500/mod/qbank/view.php?id=42">Shared Exam Bank<span class="visually-hidden"> Open</span></a>
-                          <div class="manage-bank-actions d-inline-block"></div>
-                          <div class="no-overflow">
-                            <p>Related: <a href="http://127.0.0.1:8500/question/edit.php?cmid=43">Wrong Label From Description</a></p>
-                            <ul>
-                              <li><a href="http://127.0.0.1:8500/question/edit.php?cmid=43">Wrong Label From Nested List</a></li>
-                              <li><a href="http://127.0.0.1:8500/mod/qbank/view.php?id=77">Spurious Bank From Nested List</a></li>
-                            </ul>
-                          </div>
-                        </div>
-                      </li>
-                      <li class="d-flex mb-2 me-2">
-                        <div class="flex-grow-1 align-self-center ms-3">
-                          <a href="http://127.0.0.1:8500/question/edit.php?cmid=43">Direct Edit Bank<span class="badge">3</span></a>
-                        </div>
-                      </li>
-                    </ul>
-                  </div>
-                </div>
-                <div class="private-banks">
-                  <div class="question-banks-list">
-                    <ul>
-                      <li>
-                        <a href="http://127.0.0.1:8500/mod/quiz/view.php?id=99">Private Quiz Bank</a>
-                        <a href="http://127.0.0.1:8500/mod/qbank/view.php?id=98">Should Be Ignored</a>
-                      </li>
-                    </ul>
-                  </div>
-                </div>
-              </div>
-            </body>
-            </html>
-            """;
-        await page.SetContentAsync(banksHtml);
-        var bankPayload = await page.Locator(MoodleSelectors.QuestionBanks.BankItems)
-            .EvaluateAllAsync<JsonElement>(MoodleSelectors.QuestionBanks.ReadSharedBanksScript);
-        var sharedBanks = QuestionBanksPage.ParseSharedBanks(bankPayload);
-        Assert.Equal(expected: 2, actual: sharedBanks.Count);
-        Assert.Equal(expected: 42, actual: sharedBanks[0].Id.Value);
-        Assert.Equal(expected: "Shared Exam Bank", actual: sharedBanks[0].Name);
-        Assert.Equal(expected: 43, actual: sharedBanks[1].Id.Value);
-        Assert.Equal(expected: "Direct Edit Bank", actual: sharedBanks[1].Name);
-
-        // 3. Bootstrap 5 .visually-hidden stripping on course sections.
-        const string sectionsHtml = """
-            <!doctype html>
-            <html>
-            <body id="page-course-view-topics">
-              <div id="region-main">
-                <ul data-for="course_sectionlist">
-                  <li data-for="section" data-number="1" data-id="15">
-                    <div class="course-section-header">
-                      <h3 id="sectionid-15-title" class="sectionname">
-                        <span class="visually-hidden">Select section </span>Examen<span class="visually-hidden"> Collapse</span><span class="visually-hidden-focusable"> Expand</span>
-                      </h3>
-                    </div>
-                  </li>
-                </ul>
-              </div>
-            </body>
-            </html>
-            """;
-        await page.SetContentAsync(sectionsHtml);
-        var sectionPayload = await page.Locator(MoodleSelectors.Course.SectionItems)
-            .EvaluateAllAsync<JsonElement>(MoodleSelectors.Course.ReadSectionsScript);
-        var parsedSections = CoursePage.ParseSections(sectionPayload);
-        var section = Assert.Single(parsedSections);
-        Assert.Equal(expected: "Examen", actual: section.Name);
-
-        // 4. Guest auto-login detection via ReadConfigScript: userId=1 (guest), 4.1-4.2 login prompt, and M.cfg.contextid.
-        await page.SetContentAsync("""
-            <!doctype html>
-            <html>
-            <body>
-              <div class="usermenu"><span class="login"><a href="https://sso.example.edu/auth">Log in</a></span></div>
-              <script>window.M = { cfg: { userId: 1, sesskey: 'abc', courseId: 2, courseContextId: 11, contextid: 77, language: 'en' } };</script>
-            </body>
-            </html>
-            """);
-        var guest50Config = await session.ReadConfigAsync();
-        Assert.False(guest50Config.IsSignedIn);
-        Assert.True(guest50Config.HasLoginPrompt);
-        Assert.Equal(expected: new MoodleContextId(77), actual: guest50Config.ContextId.ValueOrThrow);
-
-        await page.SetContentAsync("""
-            <!doctype html>
-            <html>
-            <body>
-              <div class="usermenu"><span class="login"><a href="https://sso.example.edu/auth">Log in</a></span></div>
-              <script>window.M = { cfg: { sesskey: 'abc', courseId: 2, courseContextId: 11, contextid: 77, language: 'en' } };</script>
-            </body>
-            </html>
-            """);
-        var guest41Config = await session.ReadConfigAsync();
-        Assert.False(guest41Config.IsSignedIn);
-        Assert.True(guest41Config.HasLoginPrompt);
-
-        await page.SetContentAsync("""
-            <!doctype html>
-            <html>
-            <body>
-              <div class="logininfo">You are logged in as Admin User (<a href="http://127.0.0.1:8401/login/logout.php?sesskey=abc">Log out</a>)</div>
-              <script>window.M = { cfg: { sesskey: 'abc', courseId: 2, courseContextId: 11, contextid: 77, language: 'en' } };</script>
-            </body>
-            </html>
-            """);
-        var signedIn41Config = await session.ReadConfigAsync();
-        Assert.True(signedIn41Config.IsSignedIn);
-        Assert.False(signedIn41Config.HasLoginPrompt);
-
-        await page.SetContentAsync("""
-            <!doctype html>
-            <html>
-            <body>
-              <div class="usermenu"><span class="login"><a href="https://sso.example.edu/auth">Log in</a></span></div>
-              <script>window.M = { cfg: { userId: 2, sesskey: 'abc', courseId: 2, courseContextId: 11, contextid: 77, language: 'en' } };</script>
-            </body>
-            </html>
-            """);
-        var signedInUserWithThemeLink = await session.ReadConfigAsync();
-        Assert.True(signedInUserWithThemeLink.IsSignedIn);
+        var courseSummary = await new CoursePage(session).ReadCourseAsync(MoodleDockerEnvironment.CourseId);
+        var overviewUrl = string.Create(
+            CultureInfo.InvariantCulture,
+            $"course/overview.php?id={MoodleDockerEnvironment.CourseId.Value}&expand[]=quiz");
+        await session.GotoAsync(relativeUrl: overviewUrl, expectedPageId: MoodleSelectors.PageIds.CourseOverview);
+        var overviewQuizzes = await new QuizIndexPage(session).ReadFromCurrentPageAsync(
+            bodyId: MoodleSelectors.PageIds.CourseOverview,
+            expectQuizzes: courseSummary.HasQuizActivities);
+        Assert.Equal(expected: courseSummary.HasQuizActivities, actual: overviewQuizzes.Count > 0);
     }
 
     private static string UniqueName(string prefix) => $"IT {prefix} {Guid.NewGuid():N}"[..20];

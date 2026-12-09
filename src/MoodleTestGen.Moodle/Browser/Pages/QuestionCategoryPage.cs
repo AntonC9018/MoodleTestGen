@@ -16,10 +16,63 @@ internal sealed record ModuleCategories(
     QuestionBankLocation Location,
     IReadOnlyList<ExistingCategory> Categories);
 
-internal sealed record PreflightBankProbe(
-    QuestionBankMode Mode,
-    CourseCategories? CourseCategories,
-    CourseQuestionBanks? SharedBanks);
+internal sealed class PreflightBankProbe
+{
+    private readonly CourseCategories? _courseCategories;
+    private readonly CourseQuestionBanks? _sharedBanks;
+
+    private PreflightBankProbe(
+        QuestionBankMode mode,
+        CourseCategories? courseCategories,
+        CourseQuestionBanks? sharedBanks)
+    {
+        Mode = mode;
+        _courseCategories = courseCategories;
+        _sharedBanks = sharedBanks;
+    }
+
+    public QuestionBankMode Mode { get; }
+
+    public CourseCategories CourseCategories
+    {
+        get
+        {
+            if (Mode != QuestionBankMode.Course)
+            {
+                throw new InvalidOperationException("This preflight probe detected shared Question Banks, not a course Question Bank.");
+            }
+            return _courseCategories!;
+        }
+    }
+
+    public CourseQuestionBanks SharedBanks
+    {
+        get
+        {
+            if (Mode != QuestionBankMode.SharedModule)
+            {
+                throw new InvalidOperationException("This preflight probe detected a course Question Bank, not shared Question Banks.");
+            }
+            return _sharedBanks!;
+        }
+    }
+
+    public static PreflightBankProbe ForCourse(CourseCategories courseCategories)
+    {
+        return new PreflightBankProbe(
+            mode: QuestionBankMode.Course,
+            courseCategories: courseCategories,
+            sharedBanks: null);
+    }
+
+    public static PreflightBankProbe ForSharedBanks(CourseQuestionBanks sharedBanks)
+    {
+        return new PreflightBankProbe(
+            mode: QuestionBankMode.SharedModule,
+            courseCategories: null,
+            sharedBanks: sharedBanks);
+    }
+}
 
 /// <summary>
 /// Reads Question Bank Categories from the category management page. Moodle 4.5+ renders
@@ -50,16 +103,10 @@ internal sealed partial class QuestionCategoryPage(MoodleBrowserSession session)
         if (bodyId == MoodleSelectors.PageIds.QuestionBanks)
         {
             var sharedBanks = await new QuestionBanksPage(session).ReadCurrentPageAsync(courseId, cancellationToken);
-            return new PreflightBankProbe(
-                Mode: QuestionBankMode.SharedModule,
-                CourseCategories: null,
-                SharedBanks: sharedBanks);
+            return PreflightBankProbe.ForSharedBanks(sharedBanks);
         }
         var courseCategories = await ReadCourseCategoriesFromCurrentPageAsync(courseId);
-        return new PreflightBankProbe(
-            Mode: QuestionBankMode.Course,
-            CourseCategories: courseCategories,
-            SharedBanks: null);
+        return PreflightBankProbe.ForCourse(courseCategories);
     }
 
     public async Task<ModuleCategories> ReadModuleAsync(

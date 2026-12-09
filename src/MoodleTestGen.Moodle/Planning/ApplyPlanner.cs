@@ -296,7 +296,7 @@ public static class ApplyPlanner
         BankScopeKind Kind,
         MoodleCourseId CourseId,
         OptionalMoodleCourseModuleId ModuleId,
-        string PlannedName);
+        QuestionBankNameKey PlannedName);
 
     private readonly record struct BankCategoryKey(BankScope BankScope, string Category);
 
@@ -304,56 +304,20 @@ public static class ApplyPlanner
 
     private readonly record struct LanguageCategoryKey(Language FirstLanguage, string Category);
 
-    private sealed class BankScopeComparer : IEqualityComparer<BankScope>
-    {
-        public static readonly BankScopeComparer Instance = new();
-
-        public bool Equals(BankScope x, BankScope y)
-        {
-            if (x.Kind != y.Kind)
-            {
-                return false;
-            }
-            if (x.CourseId != y.CourseId)
-            {
-                return false;
-            }
-            if (x.ModuleId != y.ModuleId)
-            {
-                return false;
-            }
-            if (!QuestionBankNames.Comparer.Equals(x.PlannedName, y.PlannedName))
-            {
-                return false;
-            }
-            return true;
-        }
-
-        public int GetHashCode(BankScope obj)
-        {
-            var hash = new HashCode();
-            hash.Add(obj.Kind);
-            hash.Add(obj.CourseId);
-            hash.Add(obj.ModuleId);
-            hash.Add(obj.PlannedName, QuestionBankNames.Comparer);
-            return hash.ToHashCode();
-        }
-    }
-
     private sealed class BankCategoryKeyComparer : IEqualityComparer<BankCategoryKey>
     {
         public static readonly BankCategoryKeyComparer Instance = new();
 
         public bool Equals(BankCategoryKey x, BankCategoryKey y)
         {
-            return BankScopeComparer.Instance.Equals(x.BankScope, y.BankScope)
+            return x.BankScope == y.BankScope
                 && CategoryPaths.Comparer.Equals(x.Category, y.Category);
         }
 
         public int GetHashCode(BankCategoryKey obj)
         {
             var hash = new HashCode();
-            hash.Add(obj.BankScope, BankScopeComparer.Instance);
+            hash.Add(obj.BankScope);
             hash.Add(obj.Category, CategoryPaths.Comparer);
             return hash.ToHashCode();
         }
@@ -475,25 +439,25 @@ public static class ApplyPlanner
                 Kind: BankScopeKind.Course,
                 CourseId: plan.Request.CourseId,
                 ModuleId: OptionalMoodleCourseModuleId.Null,
-                PlannedName: "");
+                PlannedName: QuestionBankNameKey.Empty);
             return [courseScope];
         }
         var bankName = plan.QuestionBank.HasValue
             ? plan.QuestionBank.ValueOrThrow.Name
             : TargetQuestionBankName(plan.Request);
-        var normalizedName = QuestionBankNames.Normalize(bankName);
+        var nameKey = QuestionBankNameKey.From(bankName);
         var nameScope = new BankScope(
             Kind: BankScopeKind.PlannedModule,
             CourseId: plan.Request.CourseId,
             ModuleId: OptionalMoodleCourseModuleId.Null,
-            PlannedName: normalizedName);
+            PlannedName: nameKey);
         if (plan.QuestionBank.HasValue && !plan.QuestionBank.ValueOrThrow.WillCreate)
         {
             var moduleScope = new BankScope(
                 Kind: BankScopeKind.ExistingModule,
                 CourseId: plan.Request.CourseId,
                 ModuleId: plan.QuestionBank.ValueOrThrow.ExistingId,
-                PlannedName: "");
+                PlannedName: QuestionBankNameKey.Empty);
             return [moduleScope, nameScope];
         }
         return [nameScope];

@@ -241,9 +241,19 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
 
         if (builder.QuestionBank is not null && string.IsNullOrWhiteSpace(builder.QuestionBank))
         {
-            var questionBankError = questionBankFromCli
-                ? "--question-bank must not be empty or whitespace."
-                : "QuestionBank must not be empty or whitespace.";
+            string questionBankError;
+            if (questionBankFromCli)
+            {
+                questionBankError = "--question-bank must not be empty or whitespace.";
+            }
+            else if (builder.QuestionBankWasAssigned)
+            {
+                questionBankError = "QuestionBank must not be empty or whitespace.";
+            }
+            else
+            {
+                questionBankError = "Moodle:QuestionBank must not be empty or whitespace.";
+            }
             errors.Add(questionBankError);
         }
 

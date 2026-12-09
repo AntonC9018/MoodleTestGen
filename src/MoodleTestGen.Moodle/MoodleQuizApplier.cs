@@ -21,79 +21,25 @@ public sealed record MoodleApplyResult(
 /// </summary>
 public sealed class MoodleQuizApplier : IAsyncDisposable
 {
-    private readonly record struct CreatedBankKey(MoodleCourseId CourseId, string NormalizedName);
-
-    private sealed class CreatedBankKeyComparer : IEqualityComparer<CreatedBankKey>
-    {
-        public static readonly CreatedBankKeyComparer Instance = new();
-
-        public bool Equals(CreatedBankKey x, CreatedBankKey y)
-        {
-            return x.CourseId == y.CourseId
-                && QuestionBankNames.Comparer.Equals(x.NormalizedName, y.NormalizedName);
-        }
-
-        public int GetHashCode(CreatedBankKey obj)
-        {
-            var hash = new HashCode();
-            hash.Add(obj.CourseId);
-            hash.Add(obj.NormalizedName, QuestionBankNames.Comparer);
-            return hash.ToHashCode();
-        }
-    }
+    private readonly record struct CreatedBankKey(MoodleCourseId CourseId, QuestionBankNameKey Name);
 
     internal readonly record struct SiteBankKey(
         string Authority,
         string Path,
         MoodleCourseId CourseId,
-        string NormalizedName)
+        QuestionBankNameKey Name)
     {
         public static SiteBankKey From(Uri baseUrl, MoodleCourseId courseId, string name)
         {
-            var authority = baseUrl.GetLeftPart(UriPartial.Authority);
+            var authority = baseUrl.GetLeftPart(UriPartial.Authority)
+                .ToLowerInvariant();
             var path = baseUrl.AbsolutePath.TrimEnd('/');
-            var normalizedName = QuestionBankNames.Normalize(name);
+            var bankNameKey = QuestionBankNameKey.From(name);
             return new SiteBankKey(
                 Authority: authority,
                 Path: path,
                 CourseId: courseId,
-                NormalizedName: normalizedName);
-        }
-    }
-
-    private sealed class SiteBankKeyComparer : IEqualityComparer<SiteBankKey>
-    {
-        public static readonly SiteBankKeyComparer Instance = new();
-
-        public bool Equals(SiteBankKey x, SiteBankKey y)
-        {
-            if (x.CourseId != y.CourseId)
-            {
-                return false;
-            }
-            if (!StringComparer.OrdinalIgnoreCase.Equals(x.Authority, y.Authority))
-            {
-                return false;
-            }
-            if (!StringComparer.Ordinal.Equals(x.Path, y.Path))
-            {
-                return false;
-            }
-            if (!QuestionBankNames.Comparer.Equals(x.NormalizedName, y.NormalizedName))
-            {
-                return false;
-            }
-            return true;
-        }
-
-        public int GetHashCode(SiteBankKey obj)
-        {
-            var hash = new HashCode();
-            hash.Add(obj.Authority, StringComparer.OrdinalIgnoreCase);
-            hash.Add(obj.Path, StringComparer.Ordinal);
-            hash.Add(obj.CourseId);
-            hash.Add(obj.NormalizedName, QuestionBankNames.Comparer);
-            return hash.ToHashCode();
+                Name: bankNameKey);
         }
     }
 
@@ -120,15 +66,13 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
     }
 
     private static readonly Lock BankCreationLocksGuard = new();
-    private static readonly Dictionary<SiteBankKey, BankCreationLockEntry> BankCreationLocks =
-        new(SiteBankKeyComparer.Instance);
+    private static readonly Dictionary<SiteBankKey, BankCreationLockEntry> BankCreationLocks = new();
 
     private readonly record struct ResolvedQuestionBank(QuestionBankLocation Location, bool Created);
 
     private readonly MoodleBrowserSession _session;
     private readonly SemaphoreSlim _operationGate = new(initialCount: 1, maxCount: 1);
-    private readonly Dictionary<CreatedBankKey, QuestionBankLocation> _createdBanks =
-        new(CreatedBankKeyComparer.Instance);
+    private readonly Dictionary<CreatedBankKey, QuestionBankLocation> _createdBanks = new();
     private bool _moodleMayBeChanged;
     private bool _disposed;
 
@@ -288,6 +232,13 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
                 throw new InvalidOperationException("Cannot apply a SharedModule plan without a planned Question Bank.");
             }
             var plannedBank = plan.QuestionBank.ValueOrThrow;
+            if (plannedBank.WillCreate && plannedBank.Name.Length > QuestionBankNames.MaxLength)
+            {
+                var lengthMessage = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Planned Question Bank name exceeds Moodle's {QuestionBankNames.MaxLength}-character limit ({plannedBank.Name.Length} characters).");
+                throw new InvalidOperationException(lengthMessage);
+            }
             var expectedInspected = plannedBank.WillCreate
                 ? OptionalMoodleCourseModuleId.Null
                 : plannedBank.ExistingId;
@@ -561,7 +512,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
     }
 
     private static CreatedBankKey CreateBankKey(MoodleCourseId courseId, string name) =>
-        new(CourseId: courseId, NormalizedName: QuestionBankNames.Normalize(name));
+        new(CourseId: courseId, Name: QuestionBankNameKey.From(name));
 
     private async Task<ResolvedIds> ImportAndResolveAsync(
         ApplyPlan plan,
@@ -604,9 +555,9 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
 
         if (probe.Mode == QuestionBankMode.Course)
         {
-            Debug.Assert(probe.CourseCategories is not null, "Course mode probe must include CourseCategories.");
-            course = probe.CourseCategories.Course;
-            categories = probe.CourseCategories.Categories;
+            var courseCategories = probe.CourseCategories;
+            course = courseCategories.Course;
+            categories = courseCategories.Categories;
             sharedBanks = [];
             inspectedQuestionBank = OptionalMoodleCourseModuleId.Null;
             var bankLocation = QuestionBankLocation.ForCourse(courseId: course.Id, contextId: course.Context);
@@ -617,9 +568,9 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         }
         else
         {
-            Debug.Assert(probe.SharedBanks is not null, "SharedModule mode probe must include SharedBanks.");
-            course = probe.SharedBanks.Course;
-            sharedBanks = probe.SharedBanks.Banks;
+            var probeSharedBanks = probe.SharedBanks;
+            course = probeSharedBanks.Course;
+            sharedBanks = probeSharedBanks.Banks;
             var targetBankName = ApplyPlanner.TargetQuestionBankName(request);
             var matches = sharedBanks
                 .Where(bank => QuestionBankNames.Equal(first: bank.Name, second: targetBankName))
@@ -646,20 +597,24 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             }
         }
 
+        var courseSummary = await RunStepAsync(
+            MoodleApplyStep.ReadSections,
+            () => new CoursePage(_session).ReadCourseAsync(request.CourseId, cancellationToken),
+            cancellationToken);
         var quizzes = await RunStepAsync(
             MoodleApplyStep.ReadQuizzes,
-            () => ReadQuizzesAsync(request.CourseId, targets.QuizTitle, cancellationToken),
-            cancellationToken);
-        var sections = await RunStepAsync(
-            MoodleApplyStep.ReadSections,
-            () => new CoursePage(_session).ReadSectionsAsync(request.CourseId, cancellationToken),
+            () => ReadQuizzesAsync(
+                course: request.CourseId,
+                title: targets.QuizTitle,
+                expectQuizzes: courseSummary.HasQuizActivities,
+                cancellationToken: cancellationToken),
             cancellationToken);
         return new PreflightSnapshot(
             Course: course,
             Categories: categories,
             Questions: questions,
             Quizzes: quizzes,
-            Sections: sections)
+            Sections: courseSummary.Sections)
         {
             QuestionBankMode = probe.Mode,
             QuestionBanks = sharedBanks,
@@ -689,9 +644,13 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
     private async Task<IReadOnlyList<ExistingQuiz>> ReadQuizzesAsync(
         MoodleCourseId course,
         string title,
+        bool expectQuizzes,
         CancellationToken cancellationToken)
     {
-        var listed = await new QuizIndexPage(_session).ReadAsync(course, cancellationToken);
+        var listed = await new QuizIndexPage(_session).ReadAsync(
+            course: course,
+            expectQuizzes: expectQuizzes,
+            cancellationToken: cancellationToken);
         var editPage = new QuizEditPage(_session);
         var result = new List<ExistingQuiz>();
         foreach (var listedQuiz in listed)

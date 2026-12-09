@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Playwright;
 using Selectors = MoodleTestGen.Moodle.Browser.MoodleSelectors.QuizIndex;
@@ -20,17 +21,22 @@ internal sealed class QuizIndexPage(MoodleBrowserSession session)
 
     public async Task<IReadOnlyList<ListedQuiz>> ReadAsync(
         MoodleCourseId course,
+        bool expectQuizzes = false,
         CancellationToken cancellationToken = default)
     {
         var bodyId = await session.GotoAnyAsync(
             relativeUrl: MoodleUrls.QuizIndex(course),
             expectedPageIds: ExpectedPageIds,
             cancellationToken: cancellationToken);
-        return await ReadFromCurrentPageAsync(bodyId, cancellationToken);
+        return await ReadFromCurrentPageAsync(
+            bodyId: bodyId,
+            expectQuizzes: expectQuizzes,
+            cancellationToken: cancellationToken);
     }
 
     internal async Task<IReadOnlyList<ListedQuiz>> ReadFromCurrentPageAsync(
         string bodyId,
+        bool expectQuizzes = false,
         CancellationToken cancellationToken = default)
     {
         string linkSelector;
@@ -44,6 +50,10 @@ internal sealed class QuizIndexPage(MoodleBrowserSession session)
             var quizSection = session.Page.Locator(Selectors.OverviewQuizSection);
             if (await TaskCancellation.AwaitAsync(quizSection.CountAsync(), cancellationToken) == 0)
             {
+                if (expectQuizzes)
+                {
+                    throw new MoodleAutomationException(MoodleProblem.UnrecognizedPage, detail: "Quiz overview section");
+                }
                 return [];
             }
             var collapsedToggle = session.Page.Locator(Selectors.OverviewQuizCollapsedToggle);
@@ -88,16 +98,10 @@ internal sealed class QuizIndexPage(MoodleBrowserSession session)
         foreach (var row in rows.EnumerateArray())
         {
             var cmidValue = row.GetProperty("cmid").GetInt32();
-            if (cmidValue <= 0)
-            {
-                continue;
-            }
+            Debug.Assert(cmidValue > 0, "ReadLinksScript only emits positive integer cmids.");
             var id = new MoodleCourseModuleId(cmidValue);
             var title = row.GetProperty("title").GetString() ?? "";
-            if (title.Length == 0)
-            {
-                continue;
-            }
+            Debug.Assert(title.Length > 0, "ReadLinksScript only emits non-empty quiz titles.");
             if (!seen.Add(id))
             {
                 continue;
