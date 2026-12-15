@@ -11,8 +11,11 @@ internal sealed class Fixtures
     private readonly List<ExistingQuiz> _quizzes = [];
     private readonly List<ExistingSection> _sections = [];
     private readonly List<ExistingQuestionBank> _questionBanks = [];
+    private readonly List<ExistingGroup> _groups = [];
+    private readonly List<ExistingCohort> _cohorts = [];
     private QuestionBankMode _questionBankMode = QuestionBankMode.Course;
     private OptionalMoodleCourseModuleId _inspectedQuestionBank = OptionalMoodleCourseModuleId.Null;
+    private ManualEnrolment? _enrolment;
     private int _nextId = 100;
 
     public static Quiz CreateQuiz(
@@ -62,7 +65,9 @@ internal sealed class Fixtures
         ConflictPolicy? policy = null,
         MoodleQuizSettings? settings = null,
         MoodleSectionSelector? section = null,
-        string? questionBankName = null)
+        string? questionBankName = null,
+        IReadOnlyList<MoodleQuizTarget>? targets = null,
+        bool enrolStudents = false)
     {
         var language = quiz.Languages[0];
         return new MoodleApplyRequest
@@ -75,6 +80,8 @@ internal sealed class Fixtures
             QuestionBankName = questionBankName,
             ConflictPolicy = policy ?? ConflictPolicy.AbortOnAnyConflict,
             Settings = settings ?? new MoodleQuizSettings(),
+            Targets = targets ?? [],
+            EnrolStudents = enrolStudents,
         };
     }
 
@@ -149,6 +156,38 @@ internal sealed class Fixtures
         return bankId;
     }
 
+    /// <summary>Adds a course group. Groups with members are used as they are.</summary>
+    public MoodleGroupId Group(string name, int memberCount = 2, int? id = null)
+    {
+        var groupId = new MoodleGroupId(id ?? NextId());
+        _groups.Add(new ExistingGroup(Id: groupId, Name: name, MemberCount: memberCount));
+        return groupId;
+    }
+
+    /// <summary>Adds a visible cohort, which a missing course group can be created from.</summary>
+    public MoodleCohortId Cohort(
+        string name,
+        string idNumber = "",
+        bool hasEnrolledMembers = true,
+        int? id = null)
+    {
+        var cohortId = new MoodleCohortId(id ?? NextId());
+        _cohorts.Add(new ExistingCohort(
+            Id: cohortId,
+            Name: name,
+            IdNumber: idNumber,
+            HasEnrolledMembers: hasEnrolledMembers));
+        return cohortId;
+    }
+
+    /// <summary>Lets the user enrol students manually, which <c>EnrolStudents</c> requires.</summary>
+    public void EnableManualEnrolment()
+    {
+        var enrolmentId = new MoodleEnrolmentId(90);
+        var roleId = new MoodleRoleId(5);
+        _enrolment = new ManualEnrolment(Id: enrolmentId, Role: roleId);
+    }
+
     /// <summary>Adds the base category with every question of the quiz, as a previous apply would.</summary>
     public void PreviouslyApplied(Quiz quiz)
     {
@@ -179,6 +218,10 @@ internal sealed class Fixtures
             QuestionBankMode = _questionBankMode,
             QuestionBanks = _questionBanks.ToArray(),
             InspectedQuestionBank = _inspectedQuestionBank,
+            StudentGroups = new StudentGroupsSnapshot(
+                Groups: _groups.ToArray(),
+                Cohorts: _cohorts.ToArray(),
+                Enrolment: _enrolment),
         };
     }
 }

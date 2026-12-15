@@ -784,6 +784,136 @@ public sealed class MoodleCliTests
     }
 
     [Fact]
+    public void ConfigureMoodleTargetsAndEnrolStudentsReachEveryRequest()
+    {
+        var targets = new[] { MoodleQuizTarget.ForGroup("IA") };
+        var inputs = CreateApplyInputs(
+            configuration: [],
+            arguments: new MoodleApplyArguments
+            {
+                Quiz = "exam",
+                Course = 5,
+            },
+            quizConfigure: registration =>
+            {
+                registration.ConfigureMoodle(m =>
+                {
+                    m.Targets = targets;
+                    m.EnrolStudents = true;
+                });
+            });
+
+        var request = Assert.Single(inputs.Requests);
+        var target = Assert.Single(request.Targets);
+        Assert.Equal(expected: "IA", actual: target.Group.Value);
+        Assert.True(request.EnrolStudents);
+    }
+
+    [Fact]
+    public void CliGroupsReplaceConfiguredTargetsAndKeepTheMatchingTargetTimes()
+    {
+        var openValue = new DateTime(year: 2030, month: 1, day: 15, hour: 8, minute: 30, second: 0);
+        var closeValue = new DateTime(year: 2030, month: 1, day: 15, hour: 10, minute: 0, second: 0);
+        var openTime = new MoodleWallClockTime(openValue);
+        var closeTime = new MoodleWallClockTime(closeValue);
+        var configured = new[]
+        {
+            MoodleQuizTarget.ForGroup("IA") with
+            {
+                Title = "IA Quiz",
+                OpenTime = openTime,
+                CloseTime = closeTime,
+            },
+            MoodleQuizTarget.ForGroup("IB"),
+        };
+        var arguments = new MoodleApplyArguments
+        {
+            Quiz = "exam",
+            Course = 5,
+            Groups = ["ia", "IC"],
+        };
+
+        var inputs = CreateApplyInputs(
+            configuration: [],
+            arguments: arguments,
+            quizConfigure: registration =>
+            {
+                registration.ConfigureMoodle(m =>
+                {
+                    m.Targets = configured;
+                });
+            });
+
+        var request = Assert.Single(inputs.Requests);
+        Assert.Equal(expected: 2, actual: request.Targets.Count);
+        Assert.Equal(expected: "IA", actual: request.Targets[0].Group.Value);
+        Assert.Equal(expected: "IA Quiz", actual: request.Targets[0].Title);
+        Assert.Equal(expected: openTime, actual: request.Targets[0].OpenTime.ValueOrThrow);
+        Assert.Equal(expected: closeTime, actual: request.Targets[0].CloseTime.ValueOrThrow);
+        Assert.Equal(expected: "IC", actual: request.Targets[1].Group.Value);
+        Assert.Null(request.Targets[1].Title);
+        Assert.False(request.Targets[1].OpenTime.HasValue);
+    }
+
+    [Fact]
+    public void CliGroupsRejectUnsupportedGroupNames()
+    {
+        var result = Run("moodle", "apply", "exam", "--course", "5", "--group", "A#");
+
+        Assert.Equal(expected: MoodleCommands.UsageExitCode, actual: result.ExitCode);
+        var error = result.Console.Error.ToString();
+        var expectedMessage = "--group 'A#' is not a supported Moodle group name.";
+        Assert.Contains(expectedSubstring: expectedMessage, actualString: error);
+    }
+
+    [Fact]
+    public void CliEnrolStudentsReachesTheRequest()
+    {
+        var arguments = new MoodleApplyArguments
+        {
+            Quiz = "exam",
+            Course = 5,
+            EnrolStudents = true,
+        };
+
+        var inputs = CreateApplyInputs(configuration: [], arguments: arguments);
+
+        var request = Assert.Single(inputs.Requests);
+        Assert.True(request.EnrolStudents);
+    }
+
+    [Theory]
+    [InlineData("visible", QuizVisibility.Visible)]
+    [InlineData("hidden-until-open", QuizVisibility.HiddenUntilOpen)]
+    [InlineData("hidden", QuizVisibility.Hidden)]
+    [InlineData(" Hidden ", QuizVisibility.Hidden)]
+    public void CliVisibilityReachesTheRequest(string value, QuizVisibility expected)
+    {
+        var arguments = new MoodleApplyArguments
+        {
+            Quiz = "exam",
+            Course = 5,
+            Visibility = value,
+        };
+
+        var inputs = CreateApplyInputs(configuration: [], arguments: arguments);
+
+        var request = Assert.Single(inputs.Requests);
+        Assert.Equal(expected: expected, actual: request.Settings.Visibility);
+    }
+
+    [Fact]
+    public void CliRejectsUnknownVisibility()
+    {
+        var result = Run("moodle", "apply", "exam", "--course", "5", "--visibility", "never");
+
+        Assert.Equal(expected: MoodleCommands.UsageExitCode, actual: result.ExitCode);
+        var error = result.Console.Error.ToString();
+        var expectedMessage = "--visibility must be one of: visible, hidden-until-open, hidden.";
+        Assert.Contains(expectedSubstring: expectedMessage, actualString: error);
+    }
+
+    [Fact]
     public void HigherPriorityOverridesSuppressInvalidConfiguredCourseIdAndSectionErrors()
     {
         var invalidConfig = new Dictionary<string, string?>
