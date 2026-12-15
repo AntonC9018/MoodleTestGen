@@ -8,6 +8,9 @@ namespace MoodleTestGen.Moodle;
 public static class ApplyPlanner
 {
     private const int MaximumCopyNumber = 1000;
+
+    /// <summary>The size of Moodle's <c>quiz.name</c> column.</summary>
+    private const int MaximumQuizTitleLength = 255;
     private const int MaximumListedSections = 20;
 
     private static readonly OneForEachEnumMemberArray<QuizEditability, string> EditabilityDescriptions =
@@ -94,6 +97,7 @@ public static class ApplyPlanner
         var categoriesToCreate = CategoriesToCreate(questions, existingPaths);
         var blockers = Blockers(request, snapshot, conflicts, questions);
         AddQuizBlockers(targets.Quizzes, blockers);
+        AddTitleLengthBlockers(quizTitles, blockers);
         var quizzes = targets.Quizzes
             .Select((quiz, index) => new PlannedQuiz(
                 Title: quizTitles[index],
@@ -833,6 +837,20 @@ public static class ApplyPlanner
         {
             var count = group.Count();
             AddInvalidSettings($"{count} targets have the same quiz title '{group.Key}'.");
+        }
+    }
+
+    private static void AddTitleLengthBlockers(IReadOnlyList<string> titles, List<ApplyBlocker> blockers)
+    {
+        foreach (var title in titles)
+        {
+            if (title.Length <= MaximumQuizTitleLength)
+            {
+                continue;
+            }
+            blockers.Add(new ApplyBlocker(
+                Kind: ApplyBlockerKind.InvalidSettings,
+                Message: $"Quiz title '{title}' is longer than {MaximumQuizTitleLength} characters."));
         }
     }
 

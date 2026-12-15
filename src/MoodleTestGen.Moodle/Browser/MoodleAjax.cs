@@ -10,25 +10,32 @@ namespace MoodleTestGen.Moodle.Browser;
 internal sealed class MoodleAjax(MoodleBrowserSession session)
 {
     private const string CallFunctionScript = """
-        async ({ functionName, argumentsJson }) => {
+        async ({ functionName, argumentsJson, timeout }) => {
             const url = `${M.cfg.wwwroot}/lib/ajax/service.php?sesskey=${M.cfg.sesskey}&info=${functionName}`;
             const response = await fetch(url, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify([{ index: 0, methodname: functionName, args: JSON.parse(argumentsJson) }]),
+                signal: AbortSignal.timeout(timeout),
             });
             return await response.text();
         }
         """;
 
     private const string PostScript = """
-        async ({ path, fields }) => {
+        async ({ path, fields, timeout }) => {
             const body = new URLSearchParams(fields);
             body.append('sesskey', M.cfg.sesskey);
-            const response = await fetch(`${M.cfg.wwwroot}/${path}`, { method: 'POST', body });
+            const response = await fetch(`${M.cfg.wwwroot}/${path}`, {
+                method: 'POST',
+                body,
+                signal: AbortSignal.timeout(timeout),
+            });
             return await response.text();
         }
         """;
+
+    private double TimeoutMilliseconds => session.Options.LongTimeout.TotalMilliseconds;
 
     /// <summary>Calls an external function (<c>lib/db/services.php</c>) and returns its result.</summary>
     public async Task<JsonElement> CallFunctionAsync(
@@ -41,6 +48,7 @@ internal sealed class MoodleAjax(MoodleBrowserSession session)
         {
             functionName,
             argumentsJson,
+            timeout = TimeoutMilliseconds,
         };
         var text = await TaskCancellation.AwaitAsync(
             session.Page.EvaluateAsync<string>(CallFunctionScript, parameters),
@@ -66,6 +74,7 @@ internal sealed class MoodleAjax(MoodleBrowserSession session)
             fields = fields
                 .Select(field => new[] { field.Key, field.Value })
                 .ToArray(),
+            timeout = TimeoutMilliseconds,
         };
         return await TaskCancellation.AwaitAsync(
             session.Page.EvaluateAsync<string>(PostScript, parameters),

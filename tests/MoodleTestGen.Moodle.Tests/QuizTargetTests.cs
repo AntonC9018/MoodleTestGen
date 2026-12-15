@@ -322,6 +322,31 @@ public sealed class QuizTargetTests
     }
 
     [Fact]
+    public void TitleLongerThanMoodleAllowsIsInvalid()
+    {
+        var quiz = Fixtures.CreateQuiz();
+        var moodle = new Fixtures();
+        moodle.Group(name: "IA");
+        var longestTitle = new string(c: 'a', count: 255);
+        var request = Fixtures.Request(quiz) with
+        {
+            QuizTitle = longestTitle,
+        };
+        var forGroup = request with
+        {
+            Targets = [MoodleQuizTarget.ForGroup("IA")],
+        };
+
+        var ready = ApplyPlanner.Plan(request, moodle.Snapshot());
+        var blocked = ApplyPlanner.Plan(forGroup, moodle.Snapshot());
+
+        Assert.True(ready.IsReady);
+        var blocker = Assert.Single(blocked.Blockers);
+        Assert.Equal(expected: ApplyBlockerKind.InvalidSettings, actual: blocker.Kind);
+        Assert.Contains(expectedSubstring: "longer than 255 characters", actualString: blocker.Message);
+    }
+
+    [Fact]
     public void ExistingQuizRenamesOnlyTheTargetWhoseTitleExists()
     {
         var quiz = Fixtures.CreateQuiz();

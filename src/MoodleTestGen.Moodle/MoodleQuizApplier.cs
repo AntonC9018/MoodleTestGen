@@ -182,17 +182,22 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         {
             await VerifyPlannedSectionLiveAsync(request.CourseId, plannedSection, cancellationToken);
         }
-        var quizzes = new List<CreatedMoodleQuiz>();
+        var builtQuizzes = new List<BuiltQuiz>();
         for (var index = 0; index < plan.Quizzes.Count; index++)
         {
-            var quiz = await CreateQuizAsync(
+            var built = await BuildQuizAsync(
                 plan: plan,
                 quiz: plan.Quizzes[index],
                 group: groups[index],
                 bankLocation: resolvedBank.Location,
                 resolved: resolved,
                 cancellationToken: cancellationToken);
-            quizzes.Add(quiz);
+            builtQuizzes.Add(built);
+        }
+        // A failure for one group must not leave the quizzes of the others visible.
+        foreach (var built in builtQuizzes)
+        {
+            await PublishQuizAsync(built.Form, cancellationToken);
         }
         await RunStepAsync(
             MoodleApplyStep.VerifyQuiz,
@@ -201,11 +206,27 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         return new MoodleApplyResult(
             ImportedQuestions: plan.ImportCount,
             ReusedQuestions: plan.ReuseCount,
-            Quizzes: quizzes);
+            Quizzes: builtQuizzes
+                .Select(built => built.Quiz)
+                .ToArray());
     }
 
-    /// <summary>Creates a hidden quiz, fills and verifies it, and only then publishes it.</summary>
-    private async Task<CreatedMoodleQuiz> CreateQuizAsync(
+    private readonly record struct BuiltQuiz(CreatedMoodleQuiz Quiz, CreatedQuiz Form);
+
+    private async Task PublishQuizAsync(CreatedQuiz quiz, CancellationToken cancellationToken)
+    {
+        if (!quiz.NeedsPublishing)
+        {
+            return;
+        }
+        await RunStepAsync(
+            MoodleApplyStep.PublishQuiz,
+            () => new QuizSettingsPage(_session).SetVisibilityAsync(quiz.Id, quiz.VisibilityToPublish),
+            cancellationToken);
+    }
+
+    /// <summary>Creates a hidden quiz, fills and verifies it.</summary>
+    private async Task<BuiltQuiz> BuildQuizAsync(
         ApplyPlan plan,
         PlannedQuiz quiz,
         ExistingGroup? group,
@@ -243,20 +264,14 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             MoodleApplyStep.VerifyQuiz,
             () => VerifyQuizAsync(plan, quizId),
             cancellationToken);
-        if (created.NeedsPublishing)
-        {
-            await RunStepAsync(
-                MoodleApplyStep.PublishQuiz,
-                () => settingsPage.SetVisibilityAsync(quizId, created.VisibilityToPublish),
-                cancellationToken);
-        }
         var quizPath = string.Create(CultureInfo.InvariantCulture, $"mod/quiz/view.php?id={quizId.Value}");
-        return new CreatedMoodleQuiz(
+        var result = new CreatedMoodleQuiz(
             Id: quizId,
             Url: new Uri(_session.Options.BaseUrl, quizPath),
             Title: quiz.Title,
             Slots: slots,
             Group: group);
+        return new BuiltQuiz(Quiz: result, Form: created);
     }
 
     /// <summary>
