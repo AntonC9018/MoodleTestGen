@@ -35,6 +35,15 @@ public sealed class MoodleApplyArguments : IArgumentModel
     [Option("duration", Description = "Quiz time limit, e.g. 01:30:00; overrides the registered Moodle settings.")]
     public string? Duration { get; set; }
 
+    [Option("group", Description = "Create a quiz only for this course group or cohort; repeatable. Defaults to the configured targets.")]
+    public IEnumerable<string>? Groups { get; set; }
+
+    [Option("enrol-students", Description = "Enrol the students of the target cohorts who are not in the course yet.")]
+    public bool EnrolStudents { get; set; }
+
+    [Option("visibility", Description = "visible | hidden-until-open | hidden; defaults to the registered Moodle settings.")]
+    public string? Visibility { get; set; }
+
     [Option("dry-run", Description = "Only read Moodle and print the plan.")]
     public bool DryRun { get; set; }
 
@@ -80,9 +89,17 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
             .Set(ConflictKind.ExistingQuiz, "--on-existing-quiz")
             .Build();
 
+    private static readonly OneForEachEnumMemberArray<QuizVisibility, string> VisibilityValues =
+        OneForEach.Enum<QuizVisibility>()
+            .Builder<string>()
+            .Set(QuizVisibility.Visible, "visible")
+            .Set(QuizVisibility.HiddenUntilOpen, "hidden-until-open")
+            .Set(QuizVisibility.Hidden, "hidden")
+            .Build();
+
     [Command(
         "apply",
-        Description = "Import a quiz's questions into a Moodle course and create a new Moodle Quiz.")]
+        Description = "Import a quiz's questions into a Moodle course and create new Moodle Quizzes.")]
     public async Task<int> Apply(
         MoodleApplyArguments arguments,
         IConsole console,
@@ -147,8 +164,14 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         {
             var result = await applier.ApplyAsync(plan, cancellationToken);
             var questions = $"{result.ImportedQuestions} imported, {result.ReusedQuestions} reused";
-            var summary = $"Created Moodle Quiz '{result.QuizTitle}' with {result.QuizSlots} slot(s) ({questions})";
-            console.Out.WriteLine($"{summary}: {result.QuizUrl}");
+            foreach (var quiz in result.Quizzes)
+            {
+                var audience = quiz.Group is null
+                    ? ""
+                    : $" for group '{quiz.Group.Name}' ({quiz.Group.MemberCount} members)";
+                var summary = $"Created Moodle Quiz '{quiz.Title}'{audience} with {quiz.Slots} slot(s) ({questions})";
+                console.Out.WriteLine($"{summary}: {quiz.Url}");
+            }
         }
         return SuccessExitCode;
     }
@@ -283,6 +306,8 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
                 QuestionBankName = builder.QuestionBank,
                 Settings = builder.QuizSettings,
                 ConflictPolicy = builder.ConflictPolicy,
+                Targets = builder.Targets,
+                EnrolStudents = builder.EnrolStudents,
             });
         }
         return new ApplyInputs(Requests: requests, Options: options);
@@ -385,6 +410,29 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
             }
         }
 
+        if (arguments.Groups is not null)
+        {
+            builder.Targets = ResolveCliTargets(arguments.Groups, configured: builder.Targets, errors);
+        }
+        if (arguments.EnrolStudents)
+        {
+            builder.EnrolStudents = true;
+        }
+        if (arguments.Visibility is not null)
+        {
+            if (TryParseVisibility(arguments.Visibility, out var visibility))
+            {
+                builder.QuizSettings = builder.QuizSettings with
+                {
+                    Visibility = visibility,
+                };
+            }
+            else
+            {
+                errors.Add("--visibility must be one of: visible, hidden-until-open, hidden.");
+            }
+        }
+
         if (arguments.Headed)
         {
             builder.Headed = true;
@@ -419,6 +467,45 @@ public sealed class MoodleCommands(MoodleTestGenApp.AppState state)
         {
             builder.DiagnosticsDirectory = arguments.Diagnostics;
         }
+    }
+
+    /// <summary>A group that is already a configured target keeps that target's title and times.</summary>
+    private static List<MoodleQuizTarget> ResolveCliTargets(
+        IEnumerable<string> groups,
+        IReadOnlyList<MoodleQuizTarget> configured,
+        List<string> errors)
+    {
+        var targets = new List<MoodleQuizTarget>();
+        foreach (var group in groups)
+        {
+            if (!MoodleGroupName.IsValid(group))
+            {
+                errors.Add($"--group '{group}' is not a supported Moodle group name.");
+                continue;
+            }
+            var requested = MoodleQuizTarget.ForGroup(group);
+            var target = configured.FirstOrDefault(candidate => string.Equals(
+                candidate.Group.Value,
+                requested.Group.Value,
+                StringComparison.OrdinalIgnoreCase));
+            targets.Add(target ?? requested);
+        }
+        return targets;
+    }
+
+    private static bool TryParseVisibility(string value, out QuizVisibility visibility)
+    {
+        var normalized = value.Trim().ToLowerInvariant();
+        foreach (var candidate in new EnumMembers<QuizVisibility>())
+        {
+            if (VisibilityValues[candidate] == normalized)
+            {
+                visibility = candidate;
+                return true;
+            }
+        }
+        visibility = default;
+        return false;
     }
 
     private static List<string> ResolveTitles(

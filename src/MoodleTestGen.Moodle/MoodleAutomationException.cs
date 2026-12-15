@@ -27,6 +27,10 @@ public enum MoodleProblem
     QuestionBankChanged,
     QuestionBankNotFound,
     AmbiguousQuestionBank,
+    GroupChanged,
+    GroupNotCreated,
+    EnrolmentFailed,
+    AccessRestrictionsUnavailable,
 }
 
 /// <summary>Moodle showed something the automation cannot continue from.</summary>
@@ -61,6 +65,12 @@ public sealed class MoodleAutomationException(MoodleProblem problem, string deta
             .Set(MoodleProblem.QuestionBankChanged, "The planned Question Bank changed after preflight.")
             .Set(MoodleProblem.QuestionBankNotFound, "The newly created Question Bank could not be found.")
             .Set(MoodleProblem.AmbiguousQuestionBank, "Multiple shared Question Banks match the requested name.")
+            .Set(MoodleProblem.GroupChanged, "The planned course group changed after preflight.")
+            .Set(MoodleProblem.GroupNotCreated, "Moodle did not create the course group.")
+            .Set(MoodleProblem.EnrolmentFailed, "Moodle did not enrol the cohort's students in the course.")
+            .Set(
+                MoodleProblem.AccessRestrictionsUnavailable,
+                "The quiz form has no access restrictions, so the quiz cannot be limited to a group or hidden until it opens.")
             .Set(MoodleProblem.QuestionNotOffered, "A planned question is missing from the quiz's question bank dialog.")
             .Set(MoodleProblem.SlotCountMismatch, "The Moodle Quiz does not have the expected number of questions.")
             .Build();

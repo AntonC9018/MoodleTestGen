@@ -90,9 +90,11 @@ public sealed class MoodleApplyTests
         Assert.True(plan.IsReady, ApplyPlanReport.Render(plan));
         var result = await applier.ApplyAsync(plan);
 
-        Assert.Equal(expected: 4, actual: result.QuizSlots);
+        var resultQuiz = Assert.Single(result.Quizzes);
+        Assert.Equal(expected: 4, actual: resultQuiz.Slots);
         Assert.Equal(expected: 4, actual: result.ImportedQuestions);
-        await AssertSettingsAsync(applier, result.QuizId);
+        var quizId = resultQuiz.Id;
+        await AssertSettingsAsync(applier, quizId);
 
         var rerun = await applier.PlanAsync(request);
         Assert.False(rerun.IsReady);
@@ -100,7 +102,7 @@ public sealed class MoodleApplyTests
         Assert.Equal(
             expected: [ConflictKind.ExistingCategory, ConflictKind.DuplicateQuestions, ConflictKind.ExistingQuiz],
             actual: conflictKinds);
-        var existingQuiz = rerun.Snapshot.Quizzes.Single(quiz => quiz.Id == result.QuizId);
+        var existingQuiz = rerun.Snapshot.Quizzes.Single(quiz => quiz.Id == quizId);
         Assert.Equal(expected: QuizEditability.Editable, actual: existingQuiz.Editability);
 
         var reuseRequest = request with
@@ -111,9 +113,11 @@ public sealed class MoodleApplyTests
         Assert.True(reusePlan.IsReady, ApplyPlanReport.Render(reusePlan));
         Assert.Equal(expected: 0, actual: reusePlan.ImportCount);
         Assert.Equal(expected: 4, actual: reusePlan.ReuseCount);
-        Assert.Equal(expected: $"{request.QuizTitle} (2)", actual: reusePlan.QuizTitle);
+        var reusePlanQuiz = Assert.Single(reusePlan.Quizzes);
+        Assert.Equal(expected: $"{request.QuizTitle} (2)", actual: reusePlanQuiz.Title);
         var reuseResult = await applier.ApplyAsync(reusePlan);
-        Assert.Equal(expected: 4, actual: reuseResult.QuizSlots);
+        var reuseResultQuiz = Assert.Single(reuseResult.Quizzes);
+        Assert.Equal(expected: 4, actual: reuseResultQuiz.Slots);
     }
 
     [MoodleDockerFact]
@@ -135,7 +139,8 @@ public sealed class MoodleApplyTests
         Assert.Equal(expected: 3, actual: plan.CategoriesToCreate.Count);
         var result = await applier.ApplyAsync(plan);
 
-        Assert.Equal(expected: 4, actual: result.QuizSlots);
+        var resultQuiz = Assert.Single(result.Quizzes);
+        Assert.Equal(expected: 4, actual: resultQuiz.Slots);
     }
 
     [MoodleDockerFact]
@@ -178,14 +183,16 @@ public sealed class MoodleApplyTests
             blocker => blocker.Kind == ApplyBlockerKind.SectionNotFound);
 
         var result = await applier.ApplyAsync(byNamePlan);
-        Assert.Equal(expected: 1, actual: result.QuizSlots);
+        var resultQuiz = Assert.Single(result.Quizzes);
+        Assert.Equal(expected: 1, actual: resultQuiz.Slots);
 
+        var quizId = resultQuiz.Id;
         await applier.Session.GotoPagePrefixAsync(
             relativeUrl: MoodleUrls.CourseView(baseRequest.CourseId),
             expectedPageIdPrefix: MoodleSelectors.PageIds.CourseViewPrefix);
         var placedActivitySelector = string.Create(
             CultureInfo.InvariantCulture,
-            $"#region-main li[data-for=\"section\"][data-id=\"{section1.Id.Value}\"] li#module-{result.QuizId.Value}");
+            $"#region-main li[data-for=\"section\"][data-id=\"{section1.Id.Value}\"] li#module-{quizId.Value}");
         var placedActivity = applier.Session.Page.Locator(placedActivitySelector);
         var placedActivityCount = await placedActivity.CountAsync();
         Assert.Equal(expected: 1, actual: placedActivityCount);
@@ -328,8 +335,10 @@ public sealed class MoodleApplyTests
 
         var enResult = await applier.ApplyAsync(enPlan);
         var roResult = await applier.ApplyAsync(roPlan);
-        Assert.Equal(expected: 1, actual: enResult.QuizSlots);
-        Assert.Equal(expected: 1, actual: roResult.QuizSlots);
+        var enResultQuiz = Assert.Single(enResult.Quizzes);
+        Assert.Equal(expected: 1, actual: enResultQuiz.Slots);
+        var roResultQuiz = Assert.Single(roResult.Quizzes);
+        Assert.Equal(expected: 1, actual: roResultQuiz.Slots);
 
         if (enPlan.Snapshot.QuestionBankMode == QuestionBankMode.SharedModule)
         {

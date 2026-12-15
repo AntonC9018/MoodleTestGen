@@ -162,7 +162,19 @@ public sealed class MoodleApplyBuilder
         }
     }
 
-    /// <summary>Settings applied to the created Moodle Quiz activity.</summary>
+    /// <summary>
+    /// The student groups that each get their own Moodle Quiz with the same questions. Empty creates
+    /// one Moodle Quiz for the whole course.
+    /// </summary>
+    public IReadOnlyList<MoodleQuizTarget> Targets { get; set; } = [];
+
+    /// <summary>
+    /// Whether students of a target's cohort who are not in the course yet are enrolled in it.
+    /// Otherwise a new course group only gets the students who are already enrolled.
+    /// </summary>
+    public bool EnrolStudents { get; set; }
+
+    /// <summary>Settings applied to the created Moodle Quiz activities.</summary>
     public MoodleQuizSettings QuizSettings { get; set; } = new();
 
     /// <summary>Conflict resolution policy applied during preflight planning.</summary>

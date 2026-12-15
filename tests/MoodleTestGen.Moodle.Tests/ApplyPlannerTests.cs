@@ -13,7 +13,8 @@ public sealed class ApplyPlannerTests
         Assert.Equal(expected: 4, actual: plan.ImportCount);
         Assert.Equal(expected: "Quiz", actual: plan.BaseCategory.Value);
         Assert.Equal(expected: ["Quiz"], actual: plan.CategoriesToCreate.Select(category => category.Path.Value));
-        Assert.Equal(expected: "Exam", actual: plan.QuizTitle);
+        var planQuiz = Assert.Single(plan.Quizzes);
+        Assert.Equal(expected: "Exam", actual: planQuiz.Title);
     }
 
     [Fact]
@@ -136,7 +137,8 @@ public sealed class ApplyPlannerTests
         Assert.Equal(expected: 0, actual: plan.ImportCount);
         Assert.Equal(expected: 2, actual: plan.ReuseCount);
         Assert.Empty(plan.CategoriesToCreate);
-        Assert.Equal(expected: "Exam (2)", actual: plan.QuizTitle);
+        var planQuiz = Assert.Single(plan.Quizzes);
+        Assert.Equal(expected: "Exam (2)", actual: planQuiz.Title);
         var kinds = plan.Conflicts.Select(conflict => conflict.Kind);
         Assert.Equal(
             expected: [ConflictKind.ExistingCategory, ConflictKind.DuplicateQuestions, ConflictKind.ExistingQuiz],
@@ -175,7 +177,8 @@ public sealed class ApplyPlannerTests
         Assert.Equal(expected: ConflictKind.ExistingQuiz, actual: conflict.Kind);
         Assert.Contains(expectedSubstring: "locked by student attempts", actualString: Assert.Single(conflict.Items));
         Assert.True(renamed.IsReady);
-        Assert.Equal(expected: "Exam (3)", actual: renamed.QuizTitle);
+        var renamedQuiz = Assert.Single(renamed.Quizzes);
+        Assert.Equal(expected: "Exam (3)", actual: renamedQuiz.Title);
     }
 
     [Fact]
@@ -191,7 +194,8 @@ public sealed class ApplyPlannerTests
         var targets = ApplyPlanner.Targets(request);
 
         Assert.Equal(expected: "Quiz/ro", actual: targets.BaseCategory.Value);
-        Assert.Equal(expected: "Exam (RO)", actual: targets.QuizTitle);
+        var targetsQuiz = Assert.Single(targets.Quizzes);
+        Assert.Equal(expected: "Exam (RO)", actual: targetsQuiz.Title);
     }
 
     [Fact]
@@ -737,7 +741,8 @@ public sealed class ApplyPlannerTests
         var policy = Fixtures.Policy(quiz: ConflictResolution.CreateNew);
         var reuseBankPlan = ApplyPlanner.Plan(Fixtures.Request(quiz, policy), existingMoodle.Snapshot());
         Assert.True(reuseBankPlan.IsReady);
-        Assert.Equal(expected: "Exam (2)", actual: reuseBankPlan.QuizTitle);
+        var reuseBankPlanQuiz = Assert.Single(reuseBankPlan.Quizzes);
+        Assert.Equal(expected: "Exam (2)", actual: reuseBankPlanQuiz.Title);
         Assert.True(reuseBankPlan.QuestionBank.HasValue);
         Assert.False(reuseBankPlan.QuestionBank.ValueOrThrow.WillCreate);
         Assert.Equal(expected: bankId, actual: reuseBankPlan.QuestionBank.ValueOrThrow.ExistingId.ValueOrThrow);
@@ -1007,7 +1012,7 @@ public sealed class ApplyPlannerTests
         var bankASnapshot = bankAFixtures.Snapshot();
 
         // Replanning for Bank A (same bank, different ConflictPolicy) succeeds.
-        var replanPolicy = Fixtures.Policy(category: ConflictResolution.Skip, duplicates: ConflictResolution.Skip);
+        var replanPolicy = Fixtures.Policy(category: ConflictResolution.CreateNew, duplicates: ConflictResolution.Skip);
         var sameBankRequest = Fixtures.Request(quiz, policy: replanPolicy, questionBankName: "Bank A");
         var sameBankPlan = ApplyPlanner.Plan(sameBankRequest, bankASnapshot);
         Assert.True(sameBankPlan.IsReady);

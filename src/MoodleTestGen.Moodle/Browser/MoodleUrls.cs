@@ -84,6 +84,12 @@ internal static class MoodleUrls
 
     public static string CourseView(MoodleCourseId course) => Format($"course/view.php?id={course.Value}");
 
+    public static string Groups(MoodleCourseId course) => Format($"group/index.php?id={course.Value}");
+
+    public static string AutoCreateGroups(MoodleCourseId course) => Format($"group/autogroup.php?courseid={course.Value}");
+
+    public static string Participants(MoodleCourseId course) => Format($"user/index.php?id={course.Value}");
+
     public static string NewQuiz(MoodleCourseId course, MoodleCourseSection section)
     {
         return Format($"course/modedit.php?add=quiz&course={course.Value}&section={section.Value}&return=0&sr=0");

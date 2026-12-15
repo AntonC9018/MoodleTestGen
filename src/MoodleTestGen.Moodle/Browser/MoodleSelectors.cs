@@ -124,6 +124,9 @@ internal static class MoodleSelectors
         public const string QuizForm = "page-mod-quiz-mod";
         public const string QuizView = "page-mod-quiz-view";
         public const string QuizEdit = "page-mod-quiz-edit";
+        public const string Groups = "page-group-index";
+        public const string AutoCreateGroups = "page-group-autogroup";
+        public const string Participants = "page-course-view-participants";
         public const string CourseViewPrefix = "page-course-view-";
         public const string CourseViewTopics = "page-course-view-topics";
         public const string CourseViewWeeks = "page-course-view-weeks";
@@ -247,6 +250,56 @@ internal static class MoodleSelectors
                     rows.push({ number, id, name });
                 }
                 return rows;
+            }
+            """;
+    }
+
+    /// <summary>group/index.php with group/templates/index.mustache.</summary>
+    internal static class Groups
+    {
+        public const string List = "select#groups";
+
+        /// <summary>The label is "name (member count)". A course without groups has one blank option.</summary>
+        public const string ReadOptionsScript = """
+            (list) => Array.from(list.options)
+                .filter(option => Number(option.value) > 0)
+                .map(option => ({ id: Number(option.value), label: option.textContent.trim() }))
+            """;
+    }
+
+    /// <summary>group/autogroup.php with group/autogroup_form.php.</summary>
+    internal static class AutoCreateGroups
+    {
+        public const string NamingScheme = "input#id_namingscheme";
+        public const string SplitBy = "select#id_groupby";
+        public const string SplitIntoGroups = "groups";
+        public const string Number = "input#id_number";
+        public const string Grouping = "select#id_grouping";
+        public const string NoGrouping = "0";
+
+        /// <summary>
+        /// Only lists cohorts with members in the course, and is a hidden input when there are none.
+        /// </summary>
+        public const string Cohort = "select#id_cohortid";
+
+        public const string Submit = "input#id_submitbutton[name=\"submitbutton\"]";
+        public const string ValidationErrors = ".invalid-feedback:not(:empty)";
+    }
+
+    /// <summary>The manual enrolment button of user/index.php (enrol/manual/lib.php).</summary>
+    internal static class Participants
+    {
+        public const string ManualEnrolmentId = ".enrol_manual_plugin input[name=\"enrolid\"]";
+
+        /// <summary>
+        /// Reads the preselected role from the HTML of the "Enrol users" dialog
+        /// (enrol/manual/classes/enrol_users_form.php); 0 when the user cannot assign the default role.
+        /// </summary>
+        public const string ReadDefaultRoleScript = """
+            (html) => {
+                const dialog = new DOMParser().parseFromString(html, 'text/html');
+                const option = dialog.querySelector('select[name="roletoassign"] option[selected]');
+                return Number(option?.value ?? 0);
             }
             """;
     }
@@ -480,6 +533,7 @@ internal static class MoodleSelectors
         public const string GradeMethod = "select#id_grademethod";
         public const string ShuffleAnswers = "select#id_shuffleanswers";
         public const string Visible = "select#id_visible[name=\"visible\"]";
+        public const string AccessRestrictions = "[name=\"availabilityconditionsjson\"]";
         public const string SaveAndDisplay = "input#id_submitbutton[name=\"submitbutton\"]";
         public const string ValidationErrors = ".invalid-feedback:not(:empty)";
 

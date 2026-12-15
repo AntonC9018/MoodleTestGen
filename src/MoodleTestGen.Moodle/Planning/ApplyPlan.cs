@@ -34,6 +34,18 @@ public sealed record MoodleApplyRequest
     public MoodleQuizSettings Settings { get; init; } = new();
     public ConflictPolicy ConflictPolicy { get; init; } = ConflictPolicy.AbortOnAnyConflict;
 
+    /// <summary>
+    /// The student groups that each get their own Moodle Quiz with the same questions. Empty creates
+    /// one Moodle Quiz for the whole course.
+    /// </summary>
+    public IReadOnlyList<MoodleQuizTarget> Targets { get; init; } = [];
+
+    /// <summary>
+    /// Whether students of a target's cohort who are not in the course yet are enrolled in it.
+    /// Otherwise a new course group only gets the students who are already enrolled.
+    /// </summary>
+    public bool EnrolStudents { get; init; }
+
     /// <summary>The Quiz name, followed by the language for multilingual quizzes.</summary>
     public static string DefaultQuizTitle(Quiz quiz, Language language)
     {
@@ -46,11 +58,11 @@ public sealed record MoodleApplyRequest
     }
 }
 
-/// <summary>The categories and Moodle Quiz title that a request targets before conflicts are resolved.</summary>
+/// <summary>The categories and Moodle Quizzes that a request targets before conflicts are resolved.</summary>
 public sealed record ApplyTargets(
     BaseCategoryPath BaseCategory,
     IReadOnlyList<SetTarget> Sets,
-    string QuizTitle)
+    IReadOnlyList<RequestedQuiz> Quizzes)
 {
     /// <summary>Whether <paramref name="path"/> is the base category, below it, or a set category.</summary>
     public bool Contains(FullCategoryPath path)
@@ -73,6 +85,12 @@ public sealed record ApplyTargets(
 }
 
 public sealed record SetTarget(QuestionSet Set, FullCategoryPath Category);
+
+/// <summary>One Moodle Quiz of a request, with the settings of its target merged in.</summary>
+public sealed record RequestedQuiz(
+    string Title,
+    MoodleQuizSettings Settings,
+    OptionalMoodleGroupName Group);
 
 /// <summary>A conflict found during preflight, with the resolution the plan applies.</summary>
 public sealed record DetectedConflict(
@@ -99,6 +117,14 @@ public enum ApplyBlockerKind
     AmbiguousSectionName,
     /// <summary>Multiple shared Question Banks match the target bank name on Moodle 5.0+.</summary>
     AmbiguousQuestionBank,
+    /// <summary>No course group and no cohort has the name of a target, or the ones that do are unusable.</summary>
+    GroupNotFound,
+    /// <summary>Multiple course groups or cohorts have the name of a target.</summary>
+    AmbiguousGroup,
+    /// <summary>The target's course group would have no students.</summary>
+    EmptyGroup,
+    /// <summary>The user cannot enrol students manually in the course.</summary>
+    EnrolmentUnavailable,
 }
 
 public sealed record ApplyBlocker(ApplyBlockerKind Kind, string Message);
@@ -205,6 +231,65 @@ public sealed record PlannedQuestion(
     public bool IsImported => !ExistingQuestion.HasValue;
 }
 
+public enum PlannedGroupSource
+{
+    /// <summary>Planning was blocked before it found where the group comes from.</summary>
+    Unresolved,
+    ExistingGroup,
+    Cohort,
+}
+
+/// <summary>The course group that a planned Moodle Quiz is restricted to.</summary>
+public sealed record PlannedGroup
+{
+    private readonly ExistingGroup? _group;
+    private readonly ExistingCohort? _cohort;
+
+    private PlannedGroup(MoodleGroupName name, ExistingGroup? group = null, ExistingCohort? cohort = null)
+    {
+        Name = name;
+        _group = group;
+        _cohort = cohort;
+    }
+
+    public MoodleGroupName Name { get; }
+
+    public PlannedGroupSource Source
+    {
+        get
+        {
+            if (_group is not null)
+            {
+                return PlannedGroupSource.ExistingGroup;
+            }
+            if (_cohort is not null)
+            {
+                return PlannedGroupSource.Cohort;
+            }
+            return PlannedGroupSource.Unresolved;
+        }
+    }
+
+    public ExistingGroup Group =>
+        _group ?? throw new InvalidOperationException("The planned group does not exist in the course yet.");
+
+    /// <summary>The cohort whose enrolled students are added to the new course group.</summary>
+    public ExistingCohort Cohort =>
+        _cohort ?? throw new InvalidOperationException("The planned group is not created from a cohort.");
+
+    public static PlannedGroup Unresolved(MoodleGroupName name) => new(name);
+
+    public static PlannedGroup Existing(MoodleGroupName name, ExistingGroup group) => new(name, group: group);
+
+    public static PlannedGroup FromCohort(MoodleGroupName name, ExistingCohort cohort) => new(name, cohort: cohort);
+}
+
+/// <summary>One Moodle Quiz to create.</summary>
+/// <param name="Title">The effective title, renamed when an existing one is resolved with CreateNew.</param>
+/// <param name="Settings">The requested settings with the overrides of the target.</param>
+/// <param name="Group">The only students that see the quiz; null for the whole course.</param>
+public sealed record PlannedQuiz(string Title, MoodleQuizSettings Settings, PlannedGroup? Group);
+
 /// <summary>A category that does not exist yet. Listed parents first.</summary>
 public sealed record PlannedCategory(FullCategoryPath Path);
 
@@ -225,8 +310,8 @@ public sealed record ApplyPlan
     public required IReadOnlyList<PlannedCategory> CategoriesToCreate { get; init; }
     public required IReadOnlyList<PlannedQuestion> Questions { get; init; }
 
-    /// <summary>The effective Moodle Quiz title, renamed when an existing one is resolved with CreateNew.</summary>
-    public required string QuizTitle { get; init; }
+    /// <summary>The Moodle Quizzes to create: one for each target, or a single one without targets.</summary>
+    public required IReadOnlyList<PlannedQuiz> Quizzes { get; init; }
 
     /// <summary>The resolved course section, or <see cref="OptionalPlannedSection.Null"/> when section resolution blocked the plan.</summary>
     public OptionalPlannedSection Section { get; init; } = OptionalPlannedSection.Null;

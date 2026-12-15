@@ -20,6 +20,9 @@ public enum MoodleApplyStep
     ReadSections,
     ReadQuestionBanks,
     CreateQuestionBank,
+    ReadGroups,
+    EnrolStudents,
+    CreateGroup,
 }
 
 public static class MoodleApplySteps
@@ -34,6 +37,9 @@ public static class MoodleApplySteps
             .Set(MoodleApplyStep.ReadSections, "reading the course sections")
             .Set(MoodleApplyStep.ReadQuestionBanks, "reading the course Question Banks")
             .Set(MoodleApplyStep.CreateQuestionBank, "creating the Question Bank")
+            .Set(MoodleApplyStep.ReadGroups, "reading the course groups and cohorts")
+            .Set(MoodleApplyStep.EnrolStudents, "enrolling a cohort's students in the course")
+            .Set(MoodleApplyStep.CreateGroup, "creating a course group")
             .Set(MoodleApplyStep.ImportQuestions, "importing questions from Moodle XML")
             .Set(MoodleApplyStep.VerifyImport, "verifying the imported questions")
             .Set(MoodleApplyStep.CreateQuiz, "creating the Moodle Quiz")
@@ -45,6 +51,8 @@ public static class MoodleApplySteps
 
     /// <summary>The steps that change Moodle. Every other step only reads.</summary>
     public static EnumBitArray<MoodleApplyStep> Mutating { get; } = new(
+        MoodleApplyStep.EnrolStudents,
+        MoodleApplyStep.CreateGroup,
         MoodleApplyStep.CreateQuestionBank,
         MoodleApplyStep.ImportQuestions,
         MoodleApplyStep.CreateQuiz,

@@ -23,6 +23,7 @@ fi
 chmod -R a+rX "$MOODLE_DIR" "$WORK_DIR/moodle-docker"
 cp "$WORK_DIR/moodle-docker/config.docker-template.php" "$MOODLE_DIR/config.php"
 cp "$HARNESS_DIR/create-course.php" "$MOODLE_DIR/moodletestgen-create-course.php"
+cp "$HARNESS_DIR/create-cohort.php" "$MOODLE_DIR/moodletestgen-create-cohort.php"
 
 echo "Starting containers ($COMPOSE_PROJECT_NAME)..." >&2
 compose up -d >&2

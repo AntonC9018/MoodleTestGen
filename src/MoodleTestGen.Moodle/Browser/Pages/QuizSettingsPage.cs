@@ -7,13 +7,13 @@ using Selectors = MoodleTestGen.Moodle.Browser.MoodleSelectors.QuizForm;
 namespace MoodleTestGen.Moodle.Browser.Pages;
 
 /// <summary>
-/// Result of creating a quiz activity. When the form started visible, the quiz is created hidden
-/// (<c>"0"</c>) and <see cref="VisibilityToRestore"/> records the value to restore once apply and
-/// verification succeed; empty when visibility was already hidden.
+/// Result of creating a quiz activity. The quiz is always created hidden (<c>"0"</c>);
+/// <see cref="VisibilityToPublish"/> records the value to set once apply and verification succeed,
+/// and is empty when the quiz stays hidden.
 /// </summary>
-internal readonly record struct CreatedQuiz(MoodleCourseModuleId Id, string VisibilityToRestore)
+internal readonly record struct CreatedQuiz(MoodleCourseModuleId Id, string VisibilityToPublish)
 {
-    public bool NeedsVisibilityRestore => VisibilityToRestore.Length > 0;
+    public bool NeedsPublishing => VisibilityToPublish.Length > 0;
 }
 
 /// <summary>Creates and updates a Moodle Quiz activity through <c>course/modedit.php</c>.</summary>
@@ -22,6 +22,7 @@ internal sealed class QuizSettingsPage(MoodleBrowserSession session)
     private const string OpenTimeField = "timeopen";
     private const string CloseTimeField = "timeclose";
     private const string HiddenVisibility = "0";
+    private const string ShownVisibility = "1";
     private const int SecondsPerMinute = 60;
     private const int SecondsUnit = 1;
 
@@ -51,11 +52,15 @@ internal sealed class QuizSettingsPage(MoodleBrowserSession session)
 
     private IPage Page => session.Page;
 
+    /// <param name="accessRestrictions">
+    /// The JSON from <see cref="AccessRestrictions.CreateJsonAsync"/>; empty for none.
+    /// </param>
     public async Task<CreatedQuiz> CreateAsync(
         MoodleCourseId course,
         MoodleCourseSection section,
         string title,
-        MoodleQuizSettings settings)
+        MoodleQuizSettings settings,
+        string accessRestrictions)
     {
         await session.GotoAsync(relativeUrl: MoodleUrls.NewQuiz(course, section), expectedPageId: MoodleSelectors.PageIds.QuizForm);
         await ExpandAllAsync();
@@ -96,7 +101,13 @@ internal sealed class QuizSettingsPage(MoodleBrowserSession session)
             await SetReviewOptionsAsync(settings.ReviewOptions.ValueOrThrow);
         }
 
-        var visibilityToRestore = await HideUntilPublishedAsync();
+        if (accessRestrictions.Length > 0)
+        {
+            await SetAccessRestrictionsAsync(accessRestrictions);
+        }
+
+        var formVisibility = await HideUntilPublishedAsync();
+        var visibilityToPublish = VisibilityToPublish(settings.Visibility, formVisibility: formVisibility);
 
         await session.ClickAndWaitForNavigationAsync(Page.Locator(Selectors.SaveAndDisplay));
         await ThrowOnValidationErrorsAsync();
@@ -104,7 +115,7 @@ internal sealed class QuizSettingsPage(MoodleBrowserSession session)
         var url = new Uri(Page.Url);
         var id = System.Web.HttpUtility.ParseQueryString(url.Query)["id"]!;
         var quizId = new MoodleCourseModuleId(int.Parse(id, CultureInfo.InvariantCulture));
-        return new CreatedQuiz(Id: quizId, VisibilityToRestore: visibilityToRestore);
+        return new CreatedQuiz(Id: quizId, VisibilityToPublish: visibilityToPublish);
     }
 
     /// <summary>Updates the quiz's course visibility after questions and settings are verified.</summary>
@@ -125,6 +136,42 @@ internal sealed class QuizSettingsPage(MoodleBrowserSession session)
         if (await expandAll.CountAsync() > 0)
         {
             await expandAll.First.ClickAsync();
+        }
+    }
+
+    /// <summary>
+    /// The field is hidden behind a JavaScript editor, which keeps the value as long as nobody uses
+    /// the editor.
+    /// </summary>
+    private async Task SetAccessRestrictionsAsync(string restrictions)
+    {
+        var field = Page.Locator(Selectors.AccessRestrictions);
+        if (await field.CountAsync() == 0)
+        {
+            throw new MoodleAutomationException(MoodleProblem.AccessRestrictionsUnavailable, detail: "");
+        }
+        await field.EvaluateAsync("(field, value) => { field.value = value; }", restrictions);
+    }
+
+    /// <param name="requested">What the settings ask for.</param>
+    /// <param name="formVisibility">The default of the form; empty when the course hides new activities.</param>
+    internal static string VisibilityToPublish(QuizVisibility requested, string formVisibility)
+    {
+        switch (requested)
+        {
+            case QuizVisibility.Visible:
+                return formVisibility;
+            case QuizVisibility.HiddenUntilOpen:
+                // The date restriction is what hides the quiz, so it has to be shown otherwise.
+                if (formVisibility.Length == 0)
+                {
+                    return ShownVisibility;
+                }
+                return formVisibility;
+            case QuizVisibility.Hidden:
+                return "";
+            default:
+                throw new UnreachableException();
         }
     }
 

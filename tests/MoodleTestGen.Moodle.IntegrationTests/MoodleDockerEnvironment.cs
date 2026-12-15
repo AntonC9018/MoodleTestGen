@@ -33,12 +33,15 @@ internal static class MoodleDockerEnvironment
         }
     }
 
-    public static MoodleConnectionOptions Options(TestDirectory directory, bool withPassword = true)
+    public static MoodleConnectionOptions Options(
+        TestDirectory directory,
+        bool withPassword = true,
+        string? username = null)
     {
         return new MoodleConnectionOptions
         {
             BaseUrl = Url,
-            Username = Username,
+            Username = username ?? Username,
             Password = withPassword ? Password : "",
             StorageStatePath = Path.Combine(path1: directory.Path, path2: "storage-state.json"),
             DiagnosticsDirectory = Path.Combine(path1: directory.Path, path2: "diagnostics"),
