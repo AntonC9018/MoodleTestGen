@@ -13,6 +13,9 @@ internal sealed class CourseEnrolment(MoodleBrowserSession session)
     /// <summary><c>startdate</c> of enrol/manual/ajax.php: the enrolment is active immediately.</summary>
     private const int StartNow = 4;
 
+    /// <summary>Moodle may send each new student a welcome email before it responds.</summary>
+    private static readonly TimeSpan EnrolmentTimeout = TimeSpan.FromMinutes(10);
+
     private readonly MoodleAjax _ajax = new(session);
 
     /// <summary>
@@ -101,7 +104,11 @@ internal sealed class CourseEnrolment(MoodleBrowserSession session)
             MoodleAjax.Field("cohortlist[]", cohort.Value),
             MoodleAjax.Field("startdate", StartNow),
         ];
-        var text = await _ajax.PostAsync(path: "enrol/manual/ajax.php", fields: fields, cancellationToken: cancellationToken);
+        var text = await _ajax.PostAsync(
+            path: "enrol/manual/ajax.php",
+            fields: fields,
+            cancellationToken: cancellationToken,
+            timeout: EnrolmentTimeout);
         var outcome = MoodleAjax.ParseJson(text);
         if (!Succeeded(outcome))
         {

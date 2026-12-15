@@ -35,8 +35,6 @@ internal sealed class MoodleAjax(MoodleBrowserSession session)
         }
         """;
 
-    private double TimeoutMilliseconds => session.Options.LongTimeout.TotalMilliseconds;
-
     /// <summary>Calls an external function (<c>lib/db/services.php</c>) and returns its result.</summary>
     public async Task<JsonElement> CallFunctionAsync(
         string functionName,
@@ -48,7 +46,7 @@ internal sealed class MoodleAjax(MoodleBrowserSession session)
         {
             functionName,
             argumentsJson,
-            timeout = TimeoutMilliseconds,
+            timeout = session.Options.LongTimeout.TotalMilliseconds,
         };
         var text = await TaskCancellation.AwaitAsync(
             session.Page.EvaluateAsync<string>(CallFunctionScript, parameters),
@@ -62,19 +60,24 @@ internal sealed class MoodleAjax(MoodleBrowserSession session)
         return new(key: name, value: text);
     }
 
-    /// <summary>Posts form fields to a script and returns the response body.</summary>
+    /// <summary>
+    /// Posts form fields to a script and returns the response body. The timeout defaults to
+    /// <see cref="MoodleConnectionOptions.LongTimeout"/>.
+    /// </summary>
     public async Task<string> PostAsync(
         string path,
         IReadOnlyList<KeyValuePair<string, string>> fields,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? timeout = null)
     {
+        var requestTimeout = timeout ?? session.Options.LongTimeout;
         var parameters = new
         {
             path,
             fields = fields
                 .Select(field => new[] { field.Key, field.Value })
                 .ToArray(),
-            timeout = TimeoutMilliseconds,
+            timeout = requestTimeout.TotalMilliseconds,
         };
         return await TaskCancellation.AwaitAsync(
             session.Page.EvaluateAsync<string>(PostScript, parameters),
