@@ -8,6 +8,9 @@ namespace MoodleTestGen.Moodle;
 public static class ApplyPlanner
 {
     private const int MaximumCopyNumber = 1000;
+
+    /// <summary>The size of Moodle's <c>quiz.name</c> column.</summary>
+    private const int MaximumQuizTitleLength = 255;
     private const int MaximumListedSections = 20;
 
     private static readonly OneForEachEnumMemberArray<QuizEditability, string> EditabilityDescriptions =
@@ -18,12 +21,35 @@ public static class ApplyPlanner
             .Set(QuizEditability.LockedByAttempts, "locked by student attempts")
             .Build();
 
-    /// <summary>The categories and title the request targets, before any conflict is resolved.</summary>
+    /// <summary>The categories and quizzes the request targets, before any conflict is resolved.</summary>
     public static ApplyTargets Targets(MoodleApplyRequest request)
     {
         var baseCategory = LanguageBaseCategory(request);
         var sets = TargetSets(request.Quiz, baseCategory);
-        return new ApplyTargets(BaseCategory: baseCategory, Sets: sets, QuizTitle: request.QuizTitle);
+        var quizzes = RequestedQuizzes(request);
+        return new ApplyTargets(BaseCategory: baseCategory, Sets: sets, Quizzes: quizzes);
+    }
+
+    private static RequestedQuiz[] RequestedQuizzes(MoodleApplyRequest request)
+    {
+        if (request.Targets.Count == 0)
+        {
+            var quiz = new RequestedQuiz(
+                Title: request.QuizTitle,
+                Settings: request.Settings,
+                Group: OptionalMoodleGroupName.Null);
+            return [quiz];
+        }
+        return request.Targets
+            .Select(target => new RequestedQuiz(
+                Title: target.Title ?? $"{request.QuizTitle} {target.Group.Value}",
+                Settings: request.Settings with
+                {
+                    OpenTime = target.OpenTime.HasValue ? target.OpenTime : request.Settings.OpenTime,
+                    CloseTime = target.CloseTime.HasValue ? target.CloseTime : request.Settings.CloseTime,
+                },
+                Group: target.Group))
+            .ToArray();
     }
 
     public static ApplyPlan Plan(MoodleApplyRequest request, PreflightSnapshot snapshot)
@@ -62,23 +88,22 @@ public static class ApplyPlanner
             policy: policy,
             conflicts: conflicts);
 
-        var quizTitle = targets.QuizTitle;
-        var sameTitleQuizzes = snapshot.Quizzes
-            .Where(quiz => TitlesEqual(first: quiz.Title, second: targets.QuizTitle))
-            .ToArray();
-        if (sameTitleQuizzes.Length > 0)
-        {
-            var resolution = policy[ConflictKind.ExistingQuiz];
-            var items = sameTitleQuizzes.Select(DescribeQuiz).ToArray();
-            conflicts.Add(new DetectedConflict(Kind: ConflictKind.ExistingQuiz, Resolution: resolution, Items: items));
-            if (resolution == ConflictResolution.CreateNew)
-            {
-                quizTitle = FreshQuizTitle(targets.QuizTitle, snapshot.Quizzes);
-            }
-        }
+        var quizTitles = PlanQuizTitles(
+            requested: targets.Quizzes,
+            existing: snapshot.Quizzes,
+            resolution: policy[ConflictKind.ExistingQuiz],
+            conflicts: conflicts);
 
         var categoriesToCreate = CategoriesToCreate(questions, existingPaths);
         var blockers = Blockers(request, snapshot, conflicts, questions);
+        AddQuizBlockers(targets.Quizzes, blockers);
+        AddTitleLengthBlockers(quizTitles, blockers);
+        var quizzes = targets.Quizzes
+            .Select((quiz, index) => new PlannedQuiz(
+                Title: quizTitles[index],
+                Settings: quiz.Settings,
+                Group: PlanGroup(quiz, request, snapshot, blockers)))
+            .ToArray();
         var plannedQuestionBank = ResolveQuestionBank(
             request: request,
             snapshot: snapshot,
@@ -96,10 +121,65 @@ public static class ApplyPlanner
             BaseCategory = baseCategory,
             CategoriesToCreate = categoriesToCreate,
             Questions = questions,
-            QuizTitle = quizTitle,
+            Quizzes = quizzes,
             Section = resolvedSection,
             QuestionBank = plannedQuestionBank,
         };
+    }
+
+    private static PlannedGroup? PlanGroup(
+        RequestedQuiz quiz,
+        MoodleApplyRequest request,
+        PreflightSnapshot snapshot,
+        List<ApplyBlocker> blockers)
+    {
+        if (!quiz.Group.HasValue)
+        {
+            return null;
+        }
+        return StudentGroupPlanner.Plan(
+            name: quiz.Group.ValueOrThrow,
+            enrolStudents: request.EnrolStudents,
+            snapshot: snapshot.StudentGroups,
+            blockers: blockers);
+    }
+
+    private static string[] PlanQuizTitles(
+        IReadOnlyList<RequestedQuiz> requested,
+        IReadOnlyList<ExistingQuiz> existing,
+        ConflictResolution resolution,
+        List<DetectedConflict> conflicts)
+    {
+        var titles = requested.Select(quiz => quiz.Title).ToArray();
+        var conflictItems = new List<string>();
+        for (var index = 0; index < titles.Length; index++)
+        {
+            var title = titles[index];
+            var sameTitle = existing
+                .Where(quiz => TitlesEqual(first: quiz.Title, second: title))
+                .ToArray();
+            if (sameTitle.Length == 0)
+            {
+                continue;
+            }
+            conflictItems.AddRange(sameTitle.Select(DescribeQuiz));
+            if (resolution == ConflictResolution.CreateNew)
+            {
+                var takenTitles = existing
+                    .Select(quiz => quiz.Title)
+                    .Concat(titles)
+                    .ToArray();
+                titles[index] = FreshQuizTitle(title, takenTitles);
+            }
+        }
+        if (conflictItems.Count > 0)
+        {
+            conflicts.Add(new DetectedConflict(
+                Kind: ConflictKind.ExistingQuiz,
+                Resolution: resolution,
+                Items: conflictItems));
+        }
+        return titles;
     }
 
     /// <summary>Resolves the normalized Moodle 5.0+ Question Bank name strictly from the request.</summary>
@@ -231,17 +311,22 @@ public static class ApplyPlanner
                     language: language);
             }
 
-            var normalizedTitle = plan.QuizTitle.Trim();
-            if (quizTitleOwners.TryGetValue(normalizedTitle, out var firstTitleLanguage))
+            foreach (var quiz in plan.Quizzes)
             {
-                const string hint =
-                    "Use distinct quiz titles (e.g. default multilingual titles or --language with --title).";
-                var message = $"Languages '{firstTitleLanguage}' and '{language}' both target Moodle Quiz title '{plan.QuizTitle}'. {hint}";
-                collisions.Add(message);
-            }
-            else
-            {
-                quizTitleOwners[normalizedTitle] = language;
+                var normalizedTitle = MoodleNames.Normalize(quiz.Title);
+                // Equal titles within one language are a blocker of that plan.
+                if (quizTitleOwners.TryGetValue(normalizedTitle, out var firstTitleLanguage)
+                    && firstTitleLanguage != language)
+                {
+                    const string hint =
+                        "Use distinct quiz titles (e.g. default multilingual titles or --language with --title).";
+                    var message = $"Languages '{firstTitleLanguage}' and '{language}' both target Moodle Quiz title '{quiz.Title}'. {hint}";
+                    collisions.Add(message);
+                }
+                else
+                {
+                    quizTitleOwners[normalizedTitle] = language;
+                }
             }
 
             var duplicateIdsByTarget = new Dictionary<LanguageCategoryKey, List<string>>(LanguageCategoryKeyComparer.Instance);
@@ -531,7 +616,7 @@ public static class ApplyPlanner
             var copyName = CopyName(name: name, copyNumber: copyNumber);
             var candidate = new BaseCategoryPath($"{parent}{copyName}");
             var sets = TargetSets(quiz, candidate);
-            var targets = new ApplyTargets(BaseCategory: candidate, Sets: sets, QuizTitle: "");
+            var targets = new ApplyTargets(BaseCategory: candidate, Sets: sets, Quizzes: []);
             var collisions = ExistingTargetPaths(targets, existingPaths);
             if (collisions.Count == 0)
             {
@@ -712,15 +797,6 @@ public static class ApplyPlanner
             blockers.Add(new ApplyBlocker(Kind: ApplyBlockerKind.EmptyQuiz, Message: "The quiz has no questions."));
         }
         var settings = request.Settings;
-        if (settings.OpenTime.HasValue && settings.CloseTime.HasValue)
-        {
-            if (settings.CloseTime.ValueOrThrow.Value <= settings.OpenTime.ValueOrThrow.Value)
-            {
-                blockers.Add(new ApplyBlocker(
-                    Kind: ApplyBlockerKind.InvalidSettings,
-                    Message: "The quiz close time must be after its open time."));
-            }
-        }
         if (settings.RandomQuestionsPerCategory.HasValue)
         {
             AddRandomSelectionBlockers(
@@ -729,6 +805,53 @@ public static class ApplyPlanner
                 blockers: blockers);
         }
         return blockers;
+    }
+
+    private static void AddQuizBlockers(IReadOnlyList<RequestedQuiz> quizzes, List<ApplyBlocker> blockers)
+    {
+        void AddInvalidSettings(string message)
+        {
+            blockers.Add(new ApplyBlocker(Kind: ApplyBlockerKind.InvalidSettings, Message: message));
+        }
+
+        foreach (var quiz in quizzes)
+        {
+            var openTime = quiz.Settings.OpenTime;
+            var closeTime = quiz.Settings.CloseTime;
+            if (openTime.HasValue && closeTime.HasValue)
+            {
+                if (closeTime.ValueOrThrow.Value <= openTime.ValueOrThrow.Value)
+                {
+                    AddInvalidSettings($"The close time of quiz '{quiz.Title}' must be after its open time.");
+                }
+            }
+            if (quiz.Settings.Visibility == QuizVisibility.HiddenUntilOpen && !openTime.HasValue)
+            {
+                AddInvalidSettings($"Quiz '{quiz.Title}' is hidden until it opens, but has no open time.");
+            }
+        }
+        var duplicateTitles = quizzes
+            .GroupBy(quiz => MoodleNames.Normalize(quiz.Title), StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1);
+        foreach (var group in duplicateTitles)
+        {
+            var count = group.Count();
+            AddInvalidSettings($"{count} targets have the same quiz title '{group.Key}'.");
+        }
+    }
+
+    private static void AddTitleLengthBlockers(IReadOnlyList<string> titles, List<ApplyBlocker> blockers)
+    {
+        foreach (var title in titles)
+        {
+            if (title.Length <= MaximumQuizTitleLength)
+            {
+                continue;
+            }
+            blockers.Add(new ApplyBlocker(
+                Kind: ApplyBlockerKind.InvalidSettings,
+                Message: $"Quiz title '{title}' is longer than {MaximumQuizTitleLength} characters."));
+        }
     }
 
     private static void AddRandomSelectionBlockers(
@@ -758,12 +881,12 @@ public static class ApplyPlanner
         }
     }
 
-    private static string FreshQuizTitle(string title, IReadOnlyList<ExistingQuiz> quizzes)
+    private static string FreshQuizTitle(string title, IReadOnlyList<string> takenTitles)
     {
         for (var copyNumber = 2; copyNumber <= MaximumCopyNumber; copyNumber++)
         {
             var candidate = CopyName(name: title, copyNumber: copyNumber);
-            if (!quizzes.Any(quiz => TitlesEqual(first: quiz.Title, second: candidate)))
+            if (!takenTitles.Any(taken => TitlesEqual(first: taken, second: candidate)))
             {
                 return candidate;
             }
@@ -776,13 +899,8 @@ public static class ApplyPlanner
         return string.Create(CultureInfo.InvariantCulture, $"{name} ({copyNumber})");
     }
 
-    /// <summary>Moodle Quiz titles match after trimming, ignoring case.</summary>
-    public static bool TitlesEqual(string first, string second)
-    {
-        var firstTrimmed = first.Trim();
-        var secondTrimmed = second.Trim();
-        return string.Equals(firstTrimmed, secondTrimmed, StringComparison.OrdinalIgnoreCase);
-    }
+    /// <summary>Moodle Quiz titles match ignoring case and repeated or surrounding whitespace.</summary>
+    public static bool TitlesEqual(string first, string second) => MoodleNames.Equal(first: first, second: second);
 
     private static string DescribeQuiz(ExistingQuiz quiz)
     {
@@ -838,7 +956,7 @@ public static class ApplyPlanner
             case MoodleSectionSelectorKind.Name:
                 {
                     var matches = sections
-                        .Where(section => CourseSectionNames.Equal(first: section.Name, second: selector.Name))
+                        .Where(section => MoodleNames.Equal(first: section.Name, second: selector.Name))
                         .ToArray();
                     if (matches.Length == 1)
                     {
@@ -867,7 +985,7 @@ public static class ApplyPlanner
         return new PlannedSection(
             Number: section.Number,
             Id: section.Id,
-            Name: CourseSectionNames.Normalize(section.Name));
+            Name: MoodleNames.Normalize(section.Name));
     }
 
     private static string FormatSections(IReadOnlyList<ExistingSection> sections)

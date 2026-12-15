@@ -108,6 +108,84 @@ public readonly partial record struct MoodleCourseModuleId(int Value)
 
 public readonly partial record struct OptionalMoodleCourseModuleId;
 
+/// <summary>The database id of a course group.</summary>
+[Wrapper(OptionalType = typeof(OptionalMoodleGroupId))]
+public readonly partial record struct MoodleGroupId(int Value)
+{
+    public int Value { get; } = Validate(Value);
+
+    private static int Validate(int value)
+    {
+        if (value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "Moodle group ids are positive.");
+        }
+        return value;
+    }
+}
+
+public readonly partial record struct OptionalMoodleGroupId;
+
+/// <summary>The database id of a cohort, which some translations call a global group.</summary>
+[Wrapper]
+public readonly partial record struct MoodleCohortId(int Value)
+{
+    public int Value { get; } = Validate(Value);
+
+    private static int Validate(int value)
+    {
+        if (value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "Moodle cohort ids are positive.");
+        }
+        return value;
+    }
+}
+
+/// <summary>The database id of a role, e.g. Student.</summary>
+[Wrapper]
+public readonly partial record struct MoodleRoleId(int Value)
+{
+    public int Value { get; } = Validate(Value);
+
+    private static int Validate(int value)
+    {
+        if (value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "Moodle role ids are positive.");
+        }
+        return value;
+    }
+}
+
+/// <summary>The database id of a course's enrolment method instance (<c>enrol.id</c>).</summary>
+[Wrapper]
+public readonly partial record struct MoodleEnrolmentId(int Value)
+{
+    public int Value { get; } = Validate(Value);
+
+    private static int Validate(int value)
+    {
+        if (value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName: nameof(Value),
+                actualValue: value,
+                message: "Moodle enrolment ids are positive.");
+        }
+        return value;
+    }
+}
+
 /// <summary>Whether a Question Bank lives in the course context (Moodle 4.1–4.5) or a shared <c>mod_qbank</c> module (Moodle 5.0+).</summary>
 public enum QuestionBankLocationKind
 {
@@ -359,7 +437,7 @@ public readonly record struct MoodleSectionSelector
     public static MoodleSectionSelector ByName(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        var normalized = CourseSectionNames.Normalize(name);
+        var normalized = MoodleNames.Normalize(name);
         return new(kind: MoodleSectionSelectorKind.Name, numberOrId: 0, name: normalized);
     }
 
@@ -379,27 +457,6 @@ public readonly record struct MoodleSectionSelector
     }
 }
 
-internal static partial class CourseSectionNames
-{
-    /// <summary>Trims and collapses runs of whitespace to a single space.</summary>
-    public static string Normalize(string value)
-    {
-        var collapsed = WhitespaceRunPattern().Replace(input: value, replacement: " ");
-        return collapsed.Trim();
-    }
-
-    /// <summary>Section names match case-insensitively after whitespace normalization.</summary>
-    public static bool Equal(string first, string second)
-    {
-        var normalizedFirst = Normalize(first);
-        var normalizedSecond = Normalize(second);
-        return string.Equals(normalizedFirst, normalizedSecond, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [GeneratedRegex(@"\s+")]
-    private static partial Regex WhitespaceRunPattern();
-}
-
 internal static class QuestionBankNames
 {
     /// <summary>
@@ -413,10 +470,10 @@ internal static class QuestionBankNames
     public static StringComparer Comparer => StringComparer.OrdinalIgnoreCase;
 
     /// <summary>Trims and collapses runs of whitespace to a single space.</summary>
-    public static string Normalize(string value) => CourseSectionNames.Normalize(value);
+    public static string Normalize(string value) => MoodleNames.Normalize(value);
 
     /// <summary>Shared Question Bank names match case-insensitively after whitespace normalization.</summary>
-    public static bool Equal(string first, string second) => CourseSectionNames.Equal(first: first, second: second);
+    public static bool Equal(string first, string second) => MoodleNames.Equal(first: first, second: second);
 
     /// <summary>
     /// Moodle's <c>mod_qbank</c> form saves names with <c>PARAM_TEXT</c> and renders them via

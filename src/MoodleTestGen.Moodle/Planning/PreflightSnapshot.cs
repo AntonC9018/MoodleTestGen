@@ -32,6 +32,51 @@ public sealed record PreflightSnapshot(
     /// or <see cref="OptionalMoodleCourseModuleId.Null"/> on Moodle 4.x or when creating/unresolved.
     /// </summary>
     public OptionalMoodleCourseModuleId InspectedQuestionBank { get; init; } = OptionalMoodleCourseModuleId.Null;
+
+    /// <summary>Only read when the request has <see cref="MoodleApplyRequest.Targets"/>.</summary>
+    public StudentGroupsSnapshot StudentGroups { get; init; } = StudentGroupsSnapshot.NotRead;
+}
+
+/// <summary>The course groups, and what is needed to create the missing ones from cohorts.</summary>
+/// <param name="Enrolment">
+/// Null when the user cannot enrol students in the course, or when the request does not ask for it.
+/// </param>
+public sealed record StudentGroupsSnapshot(
+    IReadOnlyList<ExistingGroup> Groups,
+    IReadOnlyList<ExistingCohort> Cohorts,
+    ManualEnrolment? Enrolment)
+{
+    public static StudentGroupsSnapshot NotRead { get; } = new(
+        Groups: [],
+        Cohorts: [],
+        Enrolment: null);
+}
+
+/// <summary>The manual enrolment method of a course, and the role it gives by default.</summary>
+public sealed record ManualEnrolment(MoodleEnrolmentId Id, MoodleRoleId Role);
+
+/// <summary>A group of the course.</summary>
+public sealed record ExistingGroup(MoodleGroupId Id, string Name, int MemberCount);
+
+/// <summary>A site-wide or category-wide cohort ("global group") that the user can see.</summary>
+public sealed record ExistingCohort(
+    MoodleCohortId Id,
+    string Name,
+    string IdNumber,
+    bool HasEnrolledMembers)
+{
+    internal bool Matches(MoodleGroupName group)
+    {
+        if (group.Matches(Name))
+        {
+            return true;
+        }
+        if (group.Matches(IdNumber))
+        {
+            return true;
+        }
+        return false;
+    }
 }
 
 public sealed record MoodleCourse(MoodleCourseId Id, MoodleContextId Context);

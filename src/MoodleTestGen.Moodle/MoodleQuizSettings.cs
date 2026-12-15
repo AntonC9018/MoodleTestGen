@@ -37,6 +37,24 @@ public sealed record MoodleQuizSettings
     /// every question. Null adds every question explicitly.
     /// </summary>
     public OptionalRandomQuestionCount RandomQuestionsPerCategory { get; init; }
+
+    /// <summary>When students can see the quiz on the course page.</summary>
+    public QuizVisibility Visibility { get; init; } = QuizVisibility.Visible;
+}
+
+public enum QuizVisibility
+{
+    /// <summary>Visible as soon as it is complete, unless the course hides new activities.</summary>
+    Visible,
+
+    /// <summary>
+    /// Appears by itself at <see cref="MoodleQuizSettings.OpenTime"/>, which must be set. Until then
+    /// the course page does not show it to students at all.
+    /// </summary>
+    HiddenUntilOpen,
+
+    /// <summary>Stays hidden until someone shows it in Moodle.</summary>
+    Hidden,
 }
 
 public enum QuizGradeMethod

@@ -82,7 +82,7 @@ internal sealed class CoursePage(MoodleBrowserSession session)
             var number = new MoodleCourseSection(numberValue);
             var id = new MoodleSectionId(idValue);
             var rawName = row.GetProperty("name").GetString() ?? "";
-            var name = CourseSectionNames.Normalize(rawName);
+            var name = MoodleNames.Normalize(rawName);
             if (seenById.TryGetValue(id, out var existingNumber))
             {
                 if (existingNumber != number)

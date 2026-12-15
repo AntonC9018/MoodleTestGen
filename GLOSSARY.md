@@ -13,10 +13,17 @@
 - **Moodle Quiz**: a live Moodle activity that can use questions from Question Bank Categories.
 - **Moodle Quiz Slot**: one position in a Moodle Quiz, holding either a specific question or a
   random question drawn from a Question Bank Category.
+- **Cohort**: a site-wide or category-wide Moodle group of users, independent of any course.
+- **Course Group**: a Moodle group within one course. Access to a Moodle Quiz can be restricted to
+  it.
+- **Quiz Target**: one student group to create a Moodle Quiz for. Its name matches a Course Group,
+  or a Cohort from which the Course Group is created.
+- **Visibility**: when students see a new Moodle Quiz: right away (unless the course hides new
+  activities), from its open time, or only after a teacher shows it.
 - **Preflight**: the read-only pass over a Moodle course that finds what already exists before
   anything changes.
-- **Apply Plan**: the result of Preflight: the categories, questions and Moodle Quiz that applying
-  a Quiz would create or reuse, plus any Conflicts.
+- **Apply Plan**: the result of Preflight: the categories, questions, Course Groups and Moodle
+  Quizzes that applying a Quiz would create or reuse, plus any Conflicts.
 - **Conflict**: existing Moodle content that collides with an Apply Plan: an existing Question Bank
   Category, duplicate questions, or a Moodle Quiz with the same title.
 - **Conflict Policy**: the chosen resolution for each kind of Conflict: abort, create new, or skip
@@ -32,8 +39,9 @@ places questions into Question Bank Categories; a Moodle Quiz can then use those
 Print Exam may include a Grading Scale. Public APIs use “Quiz”, never “Test”.
 
 Applying a Quiz to Moodle starts with Preflight, which produces an Apply Plan. The Conflict Policy
-decides whether each Conflict blocks the plan. Applying the plan imports Moodle XML and fills the
-Moodle Quiz Slots; a failed step stops the apply and leaves a Diagnostics Bundle.
+decides whether each Conflict blocks the plan. Applying the plan imports Moodle XML once, then
+creates a Moodle Quiz for each Quiz Target and fills its Moodle Quiz Slots; a failed step stops the
+apply and leaves a Diagnostics Bundle.
 
 `MoodleTestGen.Print` renders each Variant from a typed model mapper and a DOCX template. Its
 default template contains only neutral sample text; applications can configure their own template

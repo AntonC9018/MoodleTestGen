@@ -24,5 +24,11 @@ Configure defaults in `appsettings.json` (`Moodle:BaseUrl`, `Moodle:Username`, `
 `MOODLETESTGEN__Moodle__Password`. Select the target course section with `--section <number>`
 (0-based, default `0`), `--section-id <id>` (Moodle `course_sections.id`), or
 `--section-name <text>` (matched case-insensitively with normalized whitespace), and override
-Moodle 5.0's shared Question Bank name with `--question-bank <name>`. Use `--dry-run` to preview
+Moodle 5.0's shared Question Bank name with `--question-bank <name>`.
+
+Set `Targets` in `ConfigureMoodle`, or repeat `--group <name>`, to create one Moodle Quiz per
+student group from a single import. `--group` replaces the configured targets, and keeps the title
+and times of a configured target with the same group. `--enrol-students` also enrols the groups'
+cohort members who are not in the course yet. `--visibility visible|hidden-until-open|hidden`
+chooses when students see the new quizzes. Use `--dry-run` to preview
 and the `--on-*` options to resolve conflicts.

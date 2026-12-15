@@ -6,17 +6,23 @@ using MoodleTestGen.Moodle.Browser.Pages;
 namespace MoodleTestGen.Moodle;
 
 /// <summary>What <see cref="MoodleQuizApplier.ApplyAsync"/> created.</summary>
+/// <param name="Quizzes">One Moodle Quiz for each <see cref="ApplyPlan.Quizzes"/> entry, in order.</param>
 public sealed record MoodleApplyResult(
-    MoodleCourseModuleId QuizId,
-    Uri QuizUrl,
-    string QuizTitle,
     int ImportedQuestions,
     int ReusedQuestions,
-    int QuizSlots);
+    IReadOnlyList<CreatedMoodleQuiz> Quizzes);
+
+/// <param name="Group">The only students that see the quiz; null for the whole course.</param>
+public sealed record CreatedMoodleQuiz(
+    MoodleCourseModuleId Id,
+    Uri Url,
+    string Title,
+    int Slots,
+    ExistingGroup? Group);
 
 /// <summary>
 /// Applies a Quiz to a live Moodle course through the browser: <see cref="PlanAsync"/> only reads
-/// (preflight), <see cref="ApplyAsync"/> imports questions and creates a new Moodle Quiz. Any failure
+/// (preflight), <see cref="ApplyAsync"/> imports questions and creates new Moodle Quizzes. Any failure
 /// stops immediately with a <see cref="MoodleApplyException"/> and a diagnostics bundle.
 /// </summary>
 public sealed class MoodleQuizApplier : IAsyncDisposable
@@ -169,53 +175,195 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         {
             await VerifyPlannedSectionLiveAsync(request.CourseId, plannedSection, cancellationToken);
         }
+        var groups = await EnsureGroupsAsync(plan, cancellationToken);
         var resolvedBank = await ResolveOrCreateQuestionBankAsync(plan, cancellationToken);
         var resolved = await ImportAndResolveAsync(plan, resolvedBank.Location, cancellationToken);
         if (plannedSection.Id.HasValue && (plan.ImportCount > 0 || resolvedBank.Created))
         {
             await VerifyPlannedSectionLiveAsync(request.CourseId, plannedSection, cancellationToken);
         }
-        var createdQuiz = await RunStepAsync(
-            MoodleApplyStep.CreateQuiz,
-            () => new QuizSettingsPage(_session).CreateAsync(
-                course: request.CourseId,
-                section: plannedSection.Number,
-                title: plan.QuizTitle,
-                settings: request.Settings),
-            cancellationToken);
-        var quizId = createdQuiz.Id;
-        await RunStepAsync(
-            MoodleApplyStep.AddQuestions,
-            () => AddQuestionsAsync(plan, quizId, resolvedBank.Location, resolved, cancellationToken),
-            cancellationToken);
-        await RunStepAsync(
-            MoodleApplyStep.ConfigureQuiz,
-            () => ConfigureAsync(request.Settings, quizId, cancellationToken),
-            cancellationToken);
-        var slots = await RunStepAsync(
-            MoodleApplyStep.VerifyQuiz,
-            () => VerifyQuizAsync(plan, quizId),
-            cancellationToken);
-        if (createdQuiz.NeedsVisibilityRestore)
+        var builtQuizzes = new List<BuiltQuiz>();
+        for (var index = 0; index < plan.Quizzes.Count; index++)
         {
-            await RunStepAsync(
-                MoodleApplyStep.PublishQuiz,
-                () => new QuizSettingsPage(_session).SetVisibilityAsync(quizId, createdQuiz.VisibilityToRestore),
-                cancellationToken);
+            var built = await BuildQuizAsync(
+                plan: plan,
+                quiz: plan.Quizzes[index],
+                group: groups[index],
+                bankLocation: resolvedBank.Location,
+                resolved: resolved,
+                cancellationToken: cancellationToken);
+            builtQuizzes.Add(built);
+        }
+        // A quiz that cannot be completed must not leave the quizzes of the other groups visible.
+        foreach (var built in builtQuizzes)
+        {
+            await PublishQuizAsync(built.Form, cancellationToken);
         }
         await RunStepAsync(
             MoodleApplyStep.VerifyQuiz,
             () => _session.SaveStorageStateAsync(cancellationToken),
             cancellationToken);
-        var quizPath = string.Create(CultureInfo.InvariantCulture, $"mod/quiz/view.php?id={quizId.Value}");
-        var quizUrl = new Uri(_session.Options.BaseUrl, quizPath);
         return new MoodleApplyResult(
-            QuizId: quizId,
-            QuizUrl: quizUrl,
-            QuizTitle: plan.QuizTitle,
             ImportedQuestions: plan.ImportCount,
             ReusedQuestions: plan.ReuseCount,
-            QuizSlots: slots);
+            Quizzes: builtQuizzes
+                .Select(built => built.Quiz)
+                .ToArray());
+    }
+
+    private readonly record struct BuiltQuiz(CreatedMoodleQuiz Quiz, CreatedQuiz Form);
+
+    private async Task PublishQuizAsync(CreatedQuiz quiz, CancellationToken cancellationToken)
+    {
+        if (!quiz.NeedsPublishing)
+        {
+            return;
+        }
+        await RunStepAsync(
+            MoodleApplyStep.PublishQuiz,
+            () => new QuizSettingsPage(_session).SetVisibilityAsync(quiz.Id, quiz.VisibilityToPublish),
+            cancellationToken);
+    }
+
+    /// <summary>Creates a hidden quiz, fills and verifies it.</summary>
+    private async Task<BuiltQuiz> BuildQuizAsync(
+        ApplyPlan plan,
+        PlannedQuiz quiz,
+        ExistingGroup? group,
+        QuestionBankLocation bankLocation,
+        ResolvedIds resolved,
+        CancellationToken cancellationToken)
+    {
+        var settingsPage = new QuizSettingsPage(_session);
+        var created = await RunStepAsync(
+            MoodleApplyStep.CreateQuiz,
+            async () =>
+            {
+                var restrictions = await new AccessRestrictions(_session).CreateJsonAsync(
+                    settings: quiz.Settings,
+                    group: group is null ? OptionalMoodleGroupId.Null : group.Id,
+                    cancellationToken: cancellationToken);
+                return await settingsPage.CreateAsync(
+                    course: plan.Request.CourseId,
+                    section: plan.Section.ValueOrThrow.Number,
+                    title: quiz.Title,
+                    settings: quiz.Settings,
+                    accessRestrictions: restrictions);
+            },
+            cancellationToken);
+        var quizId = created.Id;
+        await RunStepAsync(
+            MoodleApplyStep.AddQuestions,
+            () => AddQuestionsAsync(plan, quizId, bankLocation, resolved, cancellationToken),
+            cancellationToken);
+        await RunStepAsync(
+            MoodleApplyStep.ConfigureQuiz,
+            () => ConfigureAsync(quiz.Settings, quizId, cancellationToken),
+            cancellationToken);
+        var slots = await RunStepAsync(
+            MoodleApplyStep.VerifyQuiz,
+            () => VerifyQuizAsync(plan, quizId),
+            cancellationToken);
+        var quizPath = string.Create(CultureInfo.InvariantCulture, $"mod/quiz/view.php?id={quizId.Value}");
+        var result = new CreatedMoodleQuiz(
+            Id: quizId,
+            Url: new Uri(_session.Options.BaseUrl, quizPath),
+            Title: quiz.Title,
+            Slots: slots,
+            Group: group);
+        return new BuiltQuiz(Quiz: result, Form: created);
+    }
+
+    /// <summary>
+    /// Finds or creates the course group of every planned quiz. Runs before anything else changes, so
+    /// that a missing permission does not leave questions behind.
+    /// </summary>
+    private async Task<IReadOnlyList<ExistingGroup?>> EnsureGroupsAsync(
+        ApplyPlan plan,
+        CancellationToken cancellationToken)
+    {
+        var result = new List<ExistingGroup?>();
+        foreach (var quiz in plan.Quizzes)
+        {
+            var group = quiz.Group is null
+                ? null
+                : await EnsureGroupAsync(plan, quiz.Group, cancellationToken);
+            result.Add(group);
+        }
+        return result;
+    }
+
+    private async Task<ExistingGroup> EnsureGroupAsync(
+        ApplyPlan plan,
+        PlannedGroup planned,
+        CancellationToken cancellationToken)
+    {
+        var course = plan.Request.CourseId;
+        var page = new CourseGroupsPage(_session);
+
+        async Task<ExistingGroup?> FindAsync()
+        {
+            var groups = await page.ReadAsync(course, cancellationToken);
+            return groups.FirstOrDefault(group => planned.Name.Matches(group.Name));
+        }
+
+        // A plan for another language may have created the group in the meantime.
+        var current = await RunStepAsync(MoodleApplyStep.ReadGroups, FindAsync, cancellationToken);
+        if (planned.Source == PlannedGroupSource.ExistingGroup || current is not null)
+        {
+            VerifyGroup(planned: planned, current: current);
+            return current!;
+        }
+        if (plan.Request.EnrolStudents)
+        {
+            var enrolment = plan.Snapshot.StudentGroups.Enrolment;
+            Debug.Assert(enrolment is not null, "A ready ApplyPlan that enrols students must have an enrolment method.");
+            await RunStepAsync(
+                MoodleApplyStep.EnrolStudents,
+                () => new CourseEnrolment(_session).EnrolCohortAsync(
+                    course: course,
+                    enrolment: enrolment,
+                    cohort: planned.Cohort.Id,
+                    cancellationToken: cancellationToken),
+                cancellationToken);
+        }
+        return await RunStepAsync(
+            MoodleApplyStep.CreateGroup,
+            async () =>
+            {
+                await page.CreateFromCohortAsync(
+                    course: course,
+                    name: planned.Name,
+                    cohort: planned.Cohort.Id,
+                    cancellationToken: cancellationToken);
+                var created = await FindAsync();
+                if (created is null)
+                {
+                    throw new MoodleAutomationException(MoodleProblem.GroupNotCreated, detail: planned.Name.Value);
+                }
+                VerifyGroup(planned: planned, current: created);
+                return created;
+            },
+            cancellationToken);
+    }
+
+    internal static void VerifyGroup(PlannedGroup planned, ExistingGroup? current)
+    {
+        if (current is null)
+        {
+            var missingDetail = $"Group '{planned.Name.Value}' no longer exists in the course.";
+            throw new MoodleAutomationException(MoodleProblem.GroupChanged, detail: missingDetail);
+        }
+        if (planned.Source == PlannedGroupSource.ExistingGroup && planned.Group.Id != current.Id)
+        {
+            var replacedDetail = $"Group '{planned.Name.Value}' was replaced by another group.";
+            throw new MoodleAutomationException(MoodleProblem.GroupChanged, detail: replacedDetail);
+        }
+        if (current.MemberCount == 0)
+        {
+            var emptyDetail = $"Group '{planned.Name.Value}' has no members.";
+            throw new MoodleAutomationException(MoodleProblem.GroupChanged, detail: emptyDetail);
+        }
     }
 
     internal static void ValidateAndClaimPlanForApply(ApplyPlan plan, CancellationToken cancellationToken = default)
@@ -638,10 +786,16 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             MoodleApplyStep.ReadQuizzes,
             () => ReadQuizzesAsync(
                 course: request.CourseId,
-                title: targets.QuizTitle,
+                titles: targets.Quizzes.Select(quiz => quiz.Title).ToArray(),
                 expectQuizzes: courseSummary.HasQuizActivities,
                 cancellationToken: cancellationToken),
             cancellationToken);
+        var studentGroups = request.Targets.Count == 0
+            ? StudentGroupsSnapshot.NotRead
+            : await RunStepAsync(
+                MoodleApplyStep.ReadGroups,
+                () => ReadStudentGroupsAsync(request, course, cancellationToken),
+                cancellationToken);
         return new PreflightSnapshot(
             Course: course,
             Categories: categories,
@@ -652,7 +806,48 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
             QuestionBankMode = probe.Mode,
             QuestionBanks = sharedBanks,
             InspectedQuestionBank = inspectedQuestionBank,
+            StudentGroups = studentGroups,
         };
+    }
+
+    /// <summary>Cohorts and enrolment only matter for targets without a course group.</summary>
+    private async Task<StudentGroupsSnapshot> ReadStudentGroupsAsync(
+        MoodleApplyRequest request,
+        MoodleCourse course,
+        CancellationToken cancellationToken)
+    {
+        var groupsPage = new CourseGroupsPage(_session);
+        var groups = await groupsPage.ReadAsync(course.Id, cancellationToken);
+        var missing = StudentGroupPlanner.MissingGroups(request.Targets, groups);
+        if (missing.Count == 0)
+        {
+            return StudentGroupsSnapshot.NotRead with
+            {
+                Groups = groups,
+            };
+        }
+        var cohortsWithEnrolledMembers = await groupsPage.ReadCohortsWithEnrolledMembersAsync(course.Id, cancellationToken);
+        var enrolment = new CourseEnrolment(_session);
+        var cohorts = new Dictionary<MoodleCohortId, ExistingCohort>();
+        foreach (var name in missing)
+        {
+            var found = await enrolment.SearchCohortsAsync(name, course.Context, cancellationToken);
+            foreach (var cohort in found)
+            {
+                cohorts[cohort.Id] = new ExistingCohort(
+                    Id: cohort.Id,
+                    Name: cohort.Name,
+                    IdNumber: cohort.IdNumber,
+                    HasEnrolledMembers: cohortsWithEnrolledMembers.Contains(cohort.Id));
+            }
+        }
+        var manualEnrolment = request.EnrolStudents
+            ? await enrolment.ReadManualEnrolmentAsync(course, cancellationToken)
+            : null;
+        return new StudentGroupsSnapshot(
+            Groups: groups,
+            Cohorts: cohorts.Values.ToArray(),
+            Enrolment: manualEnrolment);
     }
 
     /// <summary>Only categories that the apply targets are read; questions elsewhere cannot conflict.</summary>
@@ -673,10 +868,10 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         return result;
     }
 
-    /// <summary>Lists every quiz, and checks whether the ones with the planned title are locked.</summary>
+    /// <summary>Lists every quiz, and checks whether the ones with a planned title are locked.</summary>
     private async Task<IReadOnlyList<ExistingQuiz>> ReadQuizzesAsync(
         MoodleCourseId course,
-        string title,
+        IReadOnlyList<string> titles,
         bool expectQuizzes,
         CancellationToken cancellationToken)
     {
@@ -690,7 +885,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             var editability = QuizEditability.NotInspected;
-            if (ApplyPlanner.TitlesEqual(first: listedQuiz.Title, second: title))
+            if (titles.Any(title => ApplyPlanner.TitlesEqual(first: listedQuiz.Title, second: title)))
             {
                 var locked = await editPage.IsLockedByAttemptsAsync(listedQuiz.Id);
                 editability = locked ? QuizEditability.LockedByAttempts : QuizEditability.Editable;

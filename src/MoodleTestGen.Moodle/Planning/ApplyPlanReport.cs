@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using Anton.Utilities;
 
@@ -22,6 +23,14 @@ public static class ApplyPlanReport
             .Set(ConflictResolution.Skip, "skip and reuse the existing questions")
             .Build();
 
+    private static readonly OneForEachEnumMemberArray<QuizVisibility, string> VisibilityLabels =
+        OneForEach.Enum<QuizVisibility>()
+            .Builder<string>()
+            .Set(QuizVisibility.Visible, "visible")
+            .Set(QuizVisibility.HiddenUntilOpen, "hidden until it opens")
+            .Set(QuizVisibility.Hidden, "hidden until you show it in Moodle")
+            .Build();
+
     public static string Render(ApplyPlan plan)
     {
         using var writer = new StringWriter(CultureInfo.InvariantCulture);
@@ -40,7 +49,10 @@ public static class ApplyPlanReport
         WriteBlockers(plan, writer);
         WriteCategories(plan, writer);
         WriteQuestions(plan, writer);
-        WriteQuiz(plan, writer);
+        foreach (var quiz in plan.Quizzes)
+        {
+            WriteQuiz(plan, quiz, writer);
+        }
     }
 
     private static void WriteQuestionBank(ApplyPlan plan, TextWriter writer)
@@ -134,10 +146,17 @@ public static class ApplyPlanReport
         }
     }
 
-    private static void WriteQuiz(ApplyPlan plan, TextWriter writer)
+    private static void WriteQuiz(ApplyPlan plan, PlannedQuiz quiz, TextWriter writer)
     {
-        var settings = plan.Request.Settings;
-        writer.WriteLine($"Moodle Quiz: create '{plan.QuizTitle}'");
+        var settings = quiz.Settings;
+        writer.WriteLine($"Moodle Quiz: create '{quiz.Title}'");
+        if (quiz.Group is not null)
+        {
+            var group = DescribeGroup(quiz.Group, enrolStudents: plan.Request.EnrolStudents);
+            writer.WriteLine($"  only for group: {group}");
+        }
+        var visibility = VisibilityLabels[settings.Visibility];
+        writer.WriteLine($"  visibility: {visibility}");
         var section = plan.Section.HasValue
             ? plan.Section.ValueOrThrow.Describe()
             : $"unresolved ({plan.Request.Section.Describe()})";
@@ -174,6 +193,27 @@ public static class ApplyPlanReport
             : "Moodle default";
         var reviewOptions = settings.ReviewOptions.HasValue ? "configured" : "site defaults";
         writer.WriteLine($"  maximum grade: {maximumGrade}; review options: {reviewOptions}");
+    }
+
+    private static string DescribeGroup(PlannedGroup group, bool enrolStudents)
+    {
+        var name = group.Name.Value;
+        switch (group.Source)
+        {
+            case PlannedGroupSource.Unresolved:
+                return $"'{name}' (unresolved)";
+            case PlannedGroupSource.ExistingGroup:
+                return string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"'{name}' (existing group, {group.Group.MemberCount} members, used as it is)");
+            case PlannedGroupSource.Cohort:
+                var students = enrolStudents
+                    ? "every student; those who are not in the course yet will be enrolled"
+                    : "only the students who are already in the course";
+                return $"'{name}' (create from cohort '{group.Cohort.Name}': {students})";
+            default:
+                throw new UnreachableException();
+        }
     }
 
     private static string FormatTime(OptionalMoodleWallClockTime time)

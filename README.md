@@ -75,6 +75,46 @@ app.AddQuiz("arithmetic", ConfigureArithmetic)
     .ConfigurePrint(p => p.Duration = TimeSpan.FromMinutes(45));
 ```
 
+### One quiz per student group
+
+Add targets to create several Moodle Quizzes with the same questions, each visible only to one
+group of students:
+
+```csharp
+var mondayMorning = new MoodleWallClockTime(new DateTime(2030, 1, 14, 8, 0, 0));
+var mondayNoon = new MoodleWallClockTime(new DateTime(2030, 1, 14, 12, 0, 0));
+app.AddQuiz("arithmetic", ConfigureArithmetic)
+    .ConfigureMoodle(m =>
+    {
+        m.Title = "Arithmetic exam";
+        m.QuizSettings = m.QuizSettings with
+        {
+            TimeLimit = new QuizTimeLimit(TimeSpan.FromMinutes(45)),
+            Visibility = QuizVisibility.HiddenUntilOpen,
+        };
+        m.Targets =
+        [
+            MoodleQuizTarget.ForGroup("CS-101") with { OpenTime = mondayMorning },
+            MoodleQuizTarget.ForGroup("CS-102") with { OpenTime = mondayNoon },
+        ];
+        m.EnrolStudents = true;
+    });
+```
+
+The questions are imported once. Each quiz is titled `<title> <group>` unless the target sets its
+own `Title`, and takes any open or close time the target leaves out from `QuizSettings`.
+
+A target's group is an existing group of the course or a Moodle cohort (a site-wide group) of that
+name. From a cohort, the apply creates the course group and fills it with the cohort's students who
+are enrolled in the course. Set `EnrolStudents` (or pass `--enrol-students`) to first enrol the
+cohort's remaining students; without it, nobody is enrolled.
+
+`Visibility` controls what students see: `Visible` (the default, unless the course hides new
+activities), `Hidden` until you show the quiz by hand, or `HiddenUntilOpen`, which makes Moodle show
+the quiz at its open time.
+
+### Plans and conflicts
+
 A read-only preflight runs first and prints the Apply Plan. On Moodle 5.0+, `moodle apply`
 auto-detects shared `mod_qbank` Question Banks and creates or reuses a bank named after the
 requested quiz title (override with `--question-bank` or `Moodle:QuestionBank`). Choose the target

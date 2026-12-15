@@ -20,9 +20,10 @@ if [[ ! -d "$MOODLE_DIR/.git" ]]; then
     echo "Cloning Moodle $MOODLE_TAG (shallow)..." >&2
     git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$MOODLE_TAG" "$MOODLE_REPO" "$MOODLE_DIR"
 fi
-chmod -R a+rX "$MOODLE_DIR" "$WORK_DIR/moodle-docker"
 cp "$WORK_DIR/moodle-docker/config.docker-template.php" "$MOODLE_DIR/config.php"
 cp "$HARNESS_DIR/create-course.php" "$MOODLE_DIR/moodletestgen-create-course.php"
+cp "$HARNESS_DIR/create-cohort.php" "$MOODLE_DIR/moodletestgen-create-cohort.php"
+chmod -R a+rX "$MOODLE_DIR" "$WORK_DIR/moodle-docker"
 
 echo "Starting containers ($COMPOSE_PROJECT_NAME)..." >&2
 compose up -d >&2
