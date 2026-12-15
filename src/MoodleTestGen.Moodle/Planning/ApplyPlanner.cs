@@ -309,7 +309,7 @@ public static class ApplyPlanner
 
             foreach (var quiz in plan.Quizzes)
             {
-                var normalizedTitle = quiz.Title.Trim();
+                var normalizedTitle = MoodleNames.Normalize(quiz.Title);
                 // Equal titles within one language are a blocker of that plan.
                 if (quizTitleOwners.TryGetValue(normalizedTitle, out var firstTitleLanguage)
                     && firstTitleLanguage != language)
@@ -827,7 +827,7 @@ public static class ApplyPlanner
             }
         }
         var duplicateTitles = quizzes
-            .GroupBy(quiz => quiz.Title.Trim(), StringComparer.OrdinalIgnoreCase)
+            .GroupBy(quiz => MoodleNames.Normalize(quiz.Title), StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() > 1);
         foreach (var group in duplicateTitles)
         {
@@ -881,13 +881,8 @@ public static class ApplyPlanner
         return string.Create(CultureInfo.InvariantCulture, $"{name} ({copyNumber})");
     }
 
-    /// <summary>Moodle Quiz titles match after trimming, ignoring case.</summary>
-    public static bool TitlesEqual(string first, string second)
-    {
-        var firstTrimmed = first.Trim();
-        var secondTrimmed = second.Trim();
-        return string.Equals(firstTrimmed, secondTrimmed, StringComparison.OrdinalIgnoreCase);
-    }
+    /// <summary>Moodle Quiz titles match ignoring case and repeated or surrounding whitespace.</summary>
+    public static bool TitlesEqual(string first, string second) => MoodleNames.Equal(first: first, second: second);
 
     private static string DescribeQuiz(ExistingQuiz quiz)
     {
@@ -943,7 +938,7 @@ public static class ApplyPlanner
             case MoodleSectionSelectorKind.Name:
                 {
                     var matches = sections
-                        .Where(section => CourseSectionNames.Equal(first: section.Name, second: selector.Name))
+                        .Where(section => MoodleNames.Equal(first: section.Name, second: selector.Name))
                         .ToArray();
                     if (matches.Length == 1)
                     {
@@ -972,7 +967,7 @@ public static class ApplyPlanner
         return new PlannedSection(
             Number: section.Number,
             Id: section.Id,
-            Name: CourseSectionNames.Normalize(section.Name));
+            Name: MoodleNames.Normalize(section.Name));
     }
 
     private static string FormatSections(IReadOnlyList<ExistingSection> sections)

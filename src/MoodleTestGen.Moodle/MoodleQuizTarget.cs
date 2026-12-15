@@ -56,7 +56,7 @@ public readonly partial record struct MoodleGroupName(string Value)
         {
             return false;
         }
-        if (CourseSectionNames.Normalize(value).Length > MaxLength)
+        if (MoodleNames.Normalize(value).Length > MaxLength)
         {
             return false;
         }
@@ -67,7 +67,7 @@ public readonly partial record struct MoodleGroupName(string Value)
         return true;
     }
 
-    internal bool Matches(string name) => CourseSectionNames.Equal(first: Value, second: name);
+    internal bool Matches(string name) => MoodleNames.Equal(first: Value, second: name);
 
     private static string Validate(string value)
     {
@@ -78,7 +78,7 @@ public readonly partial record struct MoodleGroupName(string Value)
                 actualValue: value,
                 message: "A Moodle group name must have 1 to 254 characters, and none of #, @, < and >.");
         }
-        return CourseSectionNames.Normalize(value);
+        return MoodleNames.Normalize(value);
     }
 }
 

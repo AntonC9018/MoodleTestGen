@@ -59,6 +59,12 @@ internal sealed partial class CourseGroupsPage(MoodleBrowserSession session)
         await OpenCreationFormAsync(course, cancellationToken);
         var page = session.Page;
         var cohortId = cohort.Value.ToString(CultureInfo.InvariantCulture);
+        var cohortOption = page.Locator($"{FormSelectors.Cohort} option[value=\"{cohortId}\"]");
+        if (await cohortOption.CountAsync() == 0)
+        {
+            var detail = $"No member of the cohort for group '{name.Value}' is enrolled in the course.";
+            throw new MoodleAutomationException(MoodleProblem.GroupNotCreated, detail: detail);
+        }
         await page.FillAsync(selector: FormSelectors.NamingScheme, value: name.Value);
         await page.SelectOptionAsync(selector: FormSelectors.SplitBy, values: FormSelectors.SplitIntoGroups);
         await page.FillAsync(selector: FormSelectors.Number, value: "1");

@@ -15,15 +15,21 @@ internal sealed class CourseEnrolment(MoodleBrowserSession session)
 
     private readonly MoodleAjax _ajax = new(session);
 
-    /// <summary>The cohorts visible from the course whose name or idnumber contains the group name.</summary>
+    /// <summary>
+    /// The cohorts visible from the course that may match the group name. Moodle searches for the exact
+    /// text, so the query leaves out the whitespace, which <see cref="MoodleGroupName"/> normalizes.
+    /// </summary>
     public async Task<IReadOnlyList<CohortSummary>> SearchCohortsAsync(
         MoodleGroupName group,
         MoodleContextId courseContext,
         CancellationToken cancellationToken)
     {
+        var longestWord = group.Value
+            .Split(' ')
+            .MaxBy(word => word.Length);
         var arguments = new
         {
-            query = group.Value,
+            query = longestWord,
             context = new
             {
                 contextid = courseContext.Value,

@@ -18,8 +18,8 @@
   it.
 - **Quiz Target**: one student group to create a Moodle Quiz for. Its name matches a Course Group,
   or a Cohort from which the Course Group is created.
-- **Visibility**: when students see a new Moodle Quiz: right away, from its open time, or only after
-  a teacher shows it.
+- **Visibility**: when students see a new Moodle Quiz: right away (unless the course hides new
+  activities), from its open time, or only after a teacher shows it.
 - **Preflight**: the read-only pass over a Moodle course that finds what already exists before
   anything changes.
 - **Apply Plan**: the result of Preflight: the categories, questions, Course Groups and Moodle

@@ -304,11 +304,11 @@ public sealed class QuizTargetTests
         {
             MoodleQuizTarget.ForGroup("IA") with
             {
-                Title = "Same",
+                Title = "Same Exam",
             },
             MoodleQuizTarget.ForGroup("IB") with
             {
-                Title = " same ",
+                Title = " same  exam ",
             },
         };
 
@@ -317,7 +317,7 @@ public sealed class QuizTargetTests
         Assert.False(plan.IsReady);
         var blocker = Assert.Single(plan.Blockers);
         Assert.Equal(expected: ApplyBlockerKind.InvalidSettings, actual: blocker.Kind);
-        var expectedMessage = "2 targets have the same quiz title 'Same'";
+        var expectedMessage = "2 targets have the same quiz title 'Same Exam'";
         Assert.Contains(expectedSubstring: expectedMessage, actualString: blocker.Message);
     }
 

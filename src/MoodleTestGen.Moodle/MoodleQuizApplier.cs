@@ -322,8 +322,12 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
                     cohort: planned.Cohort.Id,
                     cancellationToken: cancellationToken);
                 var created = await FindAsync();
-                return created
-                    ?? throw new MoodleAutomationException(MoodleProblem.GroupNotCreated, detail: planned.Name.Value);
+                if (created is null)
+                {
+                    throw new MoodleAutomationException(MoodleProblem.GroupNotCreated, detail: planned.Name.Value);
+                }
+                VerifyGroup(planned: planned, current: created);
+                return created;
             },
             cancellationToken);
     }

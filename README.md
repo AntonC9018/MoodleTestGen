@@ -81,13 +81,15 @@ Add targets to create several Moodle Quizzes with the same questions, each visib
 group of students:
 
 ```csharp
+var mondayMorning = new MoodleWallClockTime(new DateTime(2030, 1, 14, 8, 0, 0));
+var mondayNoon = new MoodleWallClockTime(new DateTime(2030, 1, 14, 12, 0, 0));
 app.AddQuiz("arithmetic", ConfigureArithmetic)
     .ConfigureMoodle(m =>
     {
         m.Title = "Arithmetic exam";
         m.QuizSettings = m.QuizSettings with
         {
-            TimeLimit = TimeSpan.FromMinutes(45),
+            TimeLimit = new QuizTimeLimit(TimeSpan.FromMinutes(45)),
             Visibility = QuizVisibility.HiddenUntilOpen,
         };
         m.Targets =
@@ -107,8 +109,9 @@ name. From a cohort, the apply creates the course group and fills it with the co
 are enrolled in the course. Set `EnrolStudents` (or pass `--enrol-students`) to first enrol the
 cohort's remaining students; without it, nobody is enrolled.
 
-`Visibility` controls what students see: `Visible` (the default), `Hidden` until you show the quiz
-by hand, or `HiddenUntilOpen`, which makes Moodle show the quiz at its open time.
+`Visibility` controls what students see: `Visible` (the default, unless the course hides new
+activities), `Hidden` until you show the quiz by hand, or `HiddenUntilOpen`, which makes Moodle show
+the quiz at its open time.
 
 ### Plans and conflicts
 

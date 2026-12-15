@@ -437,7 +437,7 @@ public readonly record struct MoodleSectionSelector
     public static MoodleSectionSelector ByName(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        var normalized = CourseSectionNames.Normalize(name);
+        var normalized = MoodleNames.Normalize(name);
         return new(kind: MoodleSectionSelectorKind.Name, numberOrId: 0, name: normalized);
     }
 
@@ -457,27 +457,6 @@ public readonly record struct MoodleSectionSelector
     }
 }
 
-internal static partial class CourseSectionNames
-{
-    /// <summary>Trims and collapses runs of whitespace to a single space.</summary>
-    public static string Normalize(string value)
-    {
-        var collapsed = WhitespaceRunPattern().Replace(input: value, replacement: " ");
-        return collapsed.Trim();
-    }
-
-    /// <summary>Section names match case-insensitively after whitespace normalization.</summary>
-    public static bool Equal(string first, string second)
-    {
-        var normalizedFirst = Normalize(first);
-        var normalizedSecond = Normalize(second);
-        return string.Equals(normalizedFirst, normalizedSecond, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [GeneratedRegex(@"\s+")]
-    private static partial Regex WhitespaceRunPattern();
-}
-
 internal static class QuestionBankNames
 {
     /// <summary>
@@ -491,10 +470,10 @@ internal static class QuestionBankNames
     public static StringComparer Comparer => StringComparer.OrdinalIgnoreCase;
 
     /// <summary>Trims and collapses runs of whitespace to a single space.</summary>
-    public static string Normalize(string value) => CourseSectionNames.Normalize(value);
+    public static string Normalize(string value) => MoodleNames.Normalize(value);
 
     /// <summary>Shared Question Bank names match case-insensitively after whitespace normalization.</summary>
-    public static bool Equal(string first, string second) => CourseSectionNames.Equal(first: first, second: second);
+    public static bool Equal(string first, string second) => MoodleNames.Equal(first: first, second: second);
 
     /// <summary>
     /// Moodle's <c>mod_qbank</c> form saves names with <c>PARAM_TEXT</c> and renders them via
