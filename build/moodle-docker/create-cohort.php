@@ -1,12 +1,13 @@
 <?php
-// Creates a cohort whose students are not in any course, for the integration tests. The tests open
-// this page as the admin: create-cohort.php?name=...&students=2&password=...
+// Creates a cohort whose students are not in any course, for the integration tests. The tests post
+// name, students, password and sesskey to this page as the admin.
 // Student N signs in as "{name}-{N}" in lowercase, with the given password.
 require(__DIR__ . '/config.php');
 require_once($CFG->dirroot . '/cohort/lib.php');
 require_once($CFG->dirroot . '/user/lib.php');
 
 require_admin();
+require_sesskey();
 $name = required_param('name', PARAM_ALPHANUMEXT);
 $students = required_param('students', PARAM_INT);
 $password = required_param('password', PARAM_RAW);

@@ -194,7 +194,7 @@ public sealed class MoodleQuizApplier : IAsyncDisposable
                 cancellationToken: cancellationToken);
             builtQuizzes.Add(built);
         }
-        // A failure for one group must not leave the quizzes of the others visible.
+        // A quiz that cannot be completed must not leave the quizzes of the other groups visible.
         foreach (var built in builtQuizzes)
         {
             await PublishQuizAsync(built.Form, cancellationToken);
