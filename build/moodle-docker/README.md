@@ -27,6 +27,9 @@ prints the variables the tests read:
   admin. These credentials exist only on this throwaway site.
 - `MOODLETESTGEN_MOODLE_DOCKER_COURSE_ID`: the course the tests write to.
 
+It also copies `create-cohort.php` into the site. The tests open that page to create cohorts of
+students who are not in the course.
+
 `down.sh` removes the containers and their volumes, so the next `up.sh` installs a clean site.
 The `.work/` checkouts are kept to make the next start faster.
 

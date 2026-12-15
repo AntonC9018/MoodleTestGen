@@ -21,10 +21,23 @@ if (plan.IsReady)
   the requested quiz title), `MoodleQuizSettings` and `ConflictPolicy`. Section names match
   case-insensitively after trimming and collapsing whitespace runs; missing or ambiguous sections
   block the plan before any mutation.
+- `MoodleApplyRequest.Targets`: one `MoodleQuizTarget` per student group. Each becomes a Moodle Quiz
+  restricted to that group, with optional title and open/close time overrides. Without targets, the
+  apply creates one quiz for the whole course.
+- `MoodleApplyRequest.EnrolStudents`: enrols cohort members who are not in the course yet, through
+  the course's manual enrolment method and with its default role. Off by default.
+- `MoodleQuizSettings.Visibility`: `Visible`, `HiddenUntilOpen` (needs an open time) or `Hidden`.
 - `ApplyPlan`: what preflight found and what the apply will do, including `Conflicts`, `Blockers`,
-  the planned Moodle 5.0+ `QuestionBank`, and the resolved `Section`.
+  the planned Moodle 5.0+ `QuestionBank`, the resolved `Section`, and one entry of `Quizzes` per
+  target with its `PlannedGroup`.
+- `MoodleApplyResult`: the imported and reused question counts, and every created Moodle Quiz.
 - `MoodleApplyException`: the failed `MoodleApplyStep`, whether Moodle may already be changed, and
   the diagnostics bundle directory.
+
+A target's group is an existing course group of that name, or else a cohort matched by name or ID
+number. Missing, ambiguous and empty groups block the plan. The apply enrols students and creates
+groups before it imports anything, and checks each group's members again before it restricts a quiz
+to the group.
 
 On Moodle 4.1–4.5, apply imports Moodle XML into the course Question Bank. On Moodle 5.0+,
 read-only preflight (`PlanAsync`) auto-detects shared `mod_qbank` Question Banks and plans whether

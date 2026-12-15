@@ -46,6 +46,13 @@ requested quiz title), `--section` (0-based course section number, default 0), `
 (Moodle `course_sections.id`), `--section-name` (case-insensitive section heading), and `--duration`
 (time limit, e.g. `00:45:00`). You may pass at most one section selector.
 
+To give each student group its own Moodle Quiz, use:
+
+- `--group <name>`: a course group or cohort to create a quiz for. Repeat it for more groups.
+- `--enrol-students`: enrol the cohorts' students who are not in the course yet.
+- `--visibility <value>`: `visible`, `hidden-until-open` (shown at the configured open time) or
+  `hidden` (until you show the quiz in Moodle).
+
 Sign-in is reused between runs from a session file (default:
 `~/.local/share/MoodleTestGen/moodle-session-<host>.json`, or `Moodle:StorageStatePath`). Without a
 stored session or a password, `--headed` opens a visible browser so you can sign in by hand, e.g.
