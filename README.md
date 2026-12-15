@@ -107,7 +107,8 @@ own `Title`, and takes any open or close time the target leaves out from `QuizSe
 A target's group is an existing group of the course or a Moodle cohort (a site-wide group) of that
 name. From a cohort, the apply creates the course group and fills it with the cohort's students who
 are enrolled in the course. Set `EnrolStudents` (or pass `--enrol-students`) to first enrol the
-cohort's remaining students; without it, nobody is enrolled.
+cohort's remaining students; without it, nobody is enrolled. Moodle sends each new student the
+course welcome message if the course's manual enrolment method has it turned on.
 
 `Visibility` controls what students see: `Visible` (the default, unless the course hides new
 activities), `Hidden` until you show the quiz by hand, or `HiddenUntilOpen`, which makes Moodle show
