@@ -53,7 +53,7 @@ public sealed class CliTests
         Assert.True(File.Exists(englishPath));
         Assert.True(File.Exists(romanianPath));
         Assert.Contains(expectedSubstring: "What is 2 + 2?", actualString: File.ReadAllText(englishPath));
-        Assert.Contains(expectedSubstring: "C&amp;#226;t face 2 + 2?", actualString: File.ReadAllText(romanianPath));
+        Assert.Contains(expectedSubstring: "C&#226;t face 2 + 2?", actualString: File.ReadAllText(romanianPath));
         Directory.Delete(output, recursive: true);
     }
 

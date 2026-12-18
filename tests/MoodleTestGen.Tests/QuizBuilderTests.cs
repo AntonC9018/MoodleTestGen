@@ -1,3 +1,4 @@
+using System.Net;
 using System.Xml.Linq;
 using MoodleTestGen;
 using static Anton.Utilities.RichText.RichTextFactory;
@@ -295,15 +296,58 @@ public sealed class QuizBuilderTests
         var romanianXml = quiz.ToMoodleXml(Language.Ro);
         var english = XDocument.Parse(englishXml);
         var romanian = XDocument.Parse(romanianXml);
-        Assert.Contains(expectedSubstring: "&lt;code&gt;", actualString: englishXml);
-        Assert.Contains(expectedSubstring: "2&amp;#160;+&amp;#160;2", actualString: englishXml);
-        Assert.Contains(expectedSubstring: "C&amp;#226;t face 2 + 2?", actualString: romanianXml);
+        Assert.Contains(expectedSubstring: "<code>", actualString: englishXml);
+        Assert.Contains(expectedSubstring: "2&#160;+&#160;2", actualString: englishXml);
+        Assert.Contains(expectedSubstring: "C&#226;t face 2 + 2?", actualString: romanianXml);
         var questionElements = english.Root!.Elements("question");
         var categories = questionElements.Count(element => (string?) element.Attribute("type") == "category");
         Assert.Equal(expected: 2, actual: categories);
         Assert.Contains(expectedSubstring: "essay", actualString: englishXml);
         Assert.Contains(expectedSubstring: "$course$/top/Arithmetic/Set A", actualString: englishXml);
         Assert.Contains(expectedSubstring: "$course$/top/Arithmetic/Set B", actualString: englishXml);
+    }
+
+    /// <summary>
+    /// Moodle's importer loses whitespace next to entities in escaped text, so every text must be CDATA.
+    /// </summary>
+    [Fact]
+    public void EveryTextIsExportedAsCData()
+    {
+        const string trickyName = "A & B ]]> <c>";
+        var builder = new QuizBuilder();
+        builder.Languages(Language.Ru);
+        builder.MultiChoice(question =>
+        {
+            question.Name(trickyName);
+            question.Question(text =>
+            {
+                text.RichText($"Чего {Italic("не дает")} статическая {Bold("фабричная")} {Code("f")} и?");
+            });
+            question.Answer(answer =>
+            {
+                answer.RichText($"{Code("nick_age")} и {Code("steve_age")}");
+                answer.Correct();
+            });
+        });
+        builder.Essay(question =>
+        {
+            question.Name("essay");
+            question.Question(text => text.Text("Объясните."));
+        });
+
+        var xml = builder.Build().ToMoodleXml(Language.Ru);
+
+        Assert.Contains(
+            expectedSubstring: "Чего <i>не дает</i> статическая <b>фабричная</b> <code>f</code> и?",
+            actualString: WebUtility.HtmlDecode(xml));
+        var document = XDocument.Parse(xml);
+        var textNodes = document.Descendants("text")
+            .SelectMany(text => text.Nodes())
+            .ToArray();
+        Assert.NotEmpty(textNodes);
+        Assert.All(textNodes, node => Assert.IsType<XCData>(node));
+        var names = document.Descendants("name").Select(name => name.Value);
+        Assert.Contains(expected: $"a_{trickyName}", collection: names);
     }
 
     [Fact]
