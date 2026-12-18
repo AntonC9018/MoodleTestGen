@@ -279,7 +279,7 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
         root.Add(Element(name: "idnumber", value: ""));
         var pathText = $"$course$/top/{path.Value}";
         var category = new XElement(name: "category");
-        category.Add(Element(name: "text", value: pathText));
+        category.Add(MoodleXmlText.Element(pathText));
         root.Add(category);
         var info = XmlOptions.CategoryInfo.Formatted("info", language, XmlOptions.HtmlConverterOptions);
         root.Add(info);
@@ -293,7 +293,7 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
         var idNumber = question.IdNumber.HasValue
             ? question.IdNumber.Value.Value
             : DefaultIdNumber(question.Name);
-        var nameText = Element(name: "text", value: question.Name);
+        var nameText = MoodleXmlText.Element(question.Name);
         root.Add(new XElement(name: "name", content: nameText));
         root.Add(Element(name: "idnumber", value: idNumber));
         var questionText = question.QuestionText.Formatted("questiontext", language, XmlOptions.HtmlConverterOptions);
@@ -337,7 +337,7 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
                 answerElement.Add(new XAttribute(name: "fraction", value: answer.Fraction));
                 answerElement.Add(new XAttribute(name: "format", value: "html"));
                 var answerText = answer.Text.ToHtml(language, XmlOptions.HtmlConverterOptions);
-                answerElement.Add(Element(name: "text", value: answerText));
+                answerElement.Add(MoodleXmlText.Element(answerText));
                 var answerFeedback = answer.Feedback.Formatted("feedback", language, XmlOptions.HtmlConverterOptions);
                 answerElement.Add(answerFeedback);
                 root.Add(answerElement);
@@ -372,7 +372,7 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
     {
         var element = new XElement(name);
         element.Add(new XAttribute("format", format));
-        element.Add(Element(name: "text", value: text));
+        element.Add(MoodleXmlText.Element(text));
         return element;
     }
     private static XElement Element(string name, object value)
@@ -391,6 +391,19 @@ public sealed record Quiz(string Name, IReadOnlyList<QuestionSet> QuestionSets,
     }
 }
 
+internal static class MoodleXmlText
+{
+    /// <summary>
+    /// Writes the text as CDATA, like Moodle's own exporter. Moodle's importer drops every
+    /// whitespace-only chunk its parser reports, and escaped text is split into chunks at each
+    /// entity, which loses the space in <c>&lt;/i&gt; и</c>.
+    /// </summary>
+    public static XElement Element(string text)
+    {
+        return new XElement(name: "text", content: new XCData(text));
+    }
+}
+
 internal static class TextXmlExtensions
 {
     public static XElement Formatted(this TextInDifferentFormats text, string element, Language language,
@@ -399,7 +412,7 @@ internal static class TextXmlExtensions
         var formatted = new XElement(name: element);
         formatted.Add(new XAttribute(name: "format", value: "html"));
         var html = text.ToHtml(language, options);
-        formatted.Add(new XElement(name: "text", content: html));
+        formatted.Add(MoodleXmlText.Element(html));
         return formatted;
     }
 }

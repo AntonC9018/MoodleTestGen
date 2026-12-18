@@ -4,6 +4,7 @@ using Anton.Utilities;
 using MoodleTestGen.Cli;
 using MoodleTestGen.Moodle.Browser;
 using MoodleTestGen.Moodle.Browser.Pages;
+using static Anton.Utilities.RichText.RichTextFactory;
 
 namespace MoodleTestGen.Moodle.IntegrationTests;
 
@@ -118,6 +119,55 @@ public sealed class MoodleApplyTests
         var reuseResult = await applier.ApplyAsync(reusePlan);
         var reuseResultQuiz = Assert.Single(reuseResult.Quizzes);
         Assert.Equal(expected: 4, actual: reuseResultQuiz.Slots);
+    }
+
+    [MoodleDockerFact]
+    public async Task ImportKeepsSpacesAroundStyledText()
+    {
+        using var directory = new TestDirectory();
+        await using var applier = await MoodleQuizApplier.ConnectAsync(MoodleDockerEnvironment.Options(directory));
+        var name = UniqueName("Spaces");
+        var builder = new QuizBuilder();
+        builder.Languages(Language.Ru);
+        builder.XmlOptions(options =>
+        {
+            options.BaseCategory = new BaseCategoryPath(name);
+        });
+        builder.MultiChoice(question =>
+        {
+            question.Name("spaces");
+            question.Question(text =>
+            {
+                text.RichText($"Чего {Italic("не дает")} статическая {Bold("фабричная")} {Italic("функция")}?");
+            });
+            question.Answer(answer =>
+            {
+                answer.RichText($"Константы {Code("nick_age")} и {Code("steve_age")}");
+                answer.Correct();
+            });
+            question.Answer(answer => answer.Text("Ничего").Wrong());
+        });
+        var request = new MoodleApplyRequest
+        {
+            Quiz = builder.Build(name),
+            Language = Language.Ru,
+            CourseId = MoodleDockerEnvironment.CourseId,
+            QuizTitle = name,
+        };
+        var plan = await applier.PlanAsync(request);
+        Assert.True(plan.IsReady, ApplyPlanReport.Render(plan));
+        await applier.ApplyAsync(plan);
+
+        var applied = await applier.PlanAsync(request);
+        var question = Assert.Single(applied.Snapshot.Questions);
+        await applier.Session.GotoAsync(
+            relativeUrl: $"question/bank/previewquestion/preview.php?id={question.Id.Value}&courseid={request.CourseId.Value}",
+            expectedPageId: "page-question-bank-previewquestion-preview");
+        var page = applier.Session.Page;
+        var questionText = await page.Locator(".qtext").InnerTextAsync();
+        var answers = await page.Locator(".answer").InnerTextAsync();
+        Assert.Equal(expected: "Чего не дает статическая фабричная функция?", actual: questionText.Trim());
+        Assert.Contains(expectedSubstring: "Константы nick_age и steve_age", actualString: answers);
     }
 
     [MoodleDockerFact]
