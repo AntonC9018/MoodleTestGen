@@ -42,11 +42,6 @@ jobs:
           git diff --exit-code --
           src/MoodleTestGen.Print/THIRD-PARTY-NOTICES.txt
           src/MoodleTestGen.Print/PROVENANCE.md
-      - name: Run unit test suite
-        run: dotnet test MoodleTestGen.slnx -c Release --no-build --no-restore
-      - name: Run Print JS unit tests
-        working-directory: src/MoodleTestGen.Print/js
-        run: npm test
       - name: Pack release candidates
         run: |
           for project in \
@@ -59,7 +54,14 @@ jobs:
               -p:ContinuousIntegrationBuild=true -p:RepositoryCommit=${{ github.sha }} \
               --output artifacts/release
           done
-      - name: Smoke-test packed NuGet packages and record provenance
+      - name: Run complete test suite, with package tests on the release candidates
+        run: dotnet test MoodleTestGen.slnx -c Release --no-build --no-restore
+        env:
+          PACKAGE_TESTING_DIRECTORY: artifacts/release
+      - name: Run Print JS unit tests
+        working-directory: src/MoodleTestGen.Print/js
+        run: npm test
+      - name: Check metadata and record provenance of the tested packages
         run: python3 build/package_artifact.py artifacts/release
       - name: Retain tested main packages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

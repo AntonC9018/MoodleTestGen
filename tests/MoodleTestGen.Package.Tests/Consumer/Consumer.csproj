@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The test fills in the versions. -->
+    <PackageReference Include="MoodleTestGen.Abstractions" Version="0.0.0" />
+    <PackageReference Include="MoodleTestGen" Version="0.0.0" />
+    <PackageReference Include="MoodleTestGen.Print" Version="0.0.0" />
+    <PackageReference Include="MoodleTestGen.Moodle" Version="0.0.0" />
+    <PackageReference Include="MoodleTestGen.Cli" Version="0.0.0" />
+  </ItemGroup>
+</Project>
