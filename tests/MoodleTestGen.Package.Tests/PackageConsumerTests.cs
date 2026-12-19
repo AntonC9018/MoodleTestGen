@@ -43,7 +43,8 @@ public sealed partial class PackageConsumerTests
             .Value;
         Assert.NotEmpty(bundleHash);
 
-        var run = await consumer.RunDotNetAsync(
+        // The consumer checks every package itself, and fails with another exit code than 0.
+        await consumer.RunDotNetAsync(
             ["run", "-c", "Release", "--", bundleHash],
             environment: new Dictionary<string, string?>
             {
@@ -52,9 +53,6 @@ public sealed partial class PackageConsumerTests
                 ["DOCX_CONVERSION_IMPL_DIR"] = null,
             });
 
-        Assert.Contains(
-            expectedSubstring: "OK:ALL_PACKAGES_VERIFIED",
-            actualString: run.StandardOutput);
         Assert.Empty(Directory.EnumerateDirectories(
             path: consumer.Directory,
             searchPattern: "node_modules",

@@ -199,8 +199,6 @@ try
     {
         throw new InvalidOperationException($"CLI 'print' DOCX text verification failed: {cliDocxText}");
     }
-
-    Console.WriteLine("OK:ALL_PACKAGES_VERIFIED");
 }
 finally
 {
