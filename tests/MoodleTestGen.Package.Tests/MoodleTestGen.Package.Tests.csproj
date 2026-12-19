@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <!-- The consumer is a program of its own, which the test builds from the packages. -->
+    <Compile Remove="Consumer/**" />
+    <None Include="Consumer/**" Exclude="Consumer/bin/**;Consumer/obj/**" />
+    <PackageReference Include="Anton.SourceGeneration.PackageTesting" Version="1.1.0" />
+  </ItemGroup>
+</Project>

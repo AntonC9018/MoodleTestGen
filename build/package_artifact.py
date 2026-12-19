@@ -1,16 +1,13 @@
-"""Smoke-test the release nupkgs in a clean consumer, then record their bytes and CI provenance."""
+"""Check the metadata of the tested release nupkgs, then record their bytes and CI provenance."""
 
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
-import stat
 import struct
 import subprocess
 import sys
-import tempfile
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
@@ -320,297 +317,6 @@ def verify_print_package_provenance(package_path, root=ROOT):
     return actual_bundle_sha256
 
 
-def _create_blocked_npm_stubs(directory):
-    stub_dir = directory / "shadow-bin"
-    stub_dir.mkdir()
-    script = "#!/bin/sh\necho 'ERROR: npm/npx must not be invoked when consuming packed MoodleTestGen packages!' >&2\nexit 99\n"
-    for name in ("npm", "npx"):
-        stub = stub_dir / name
-        stub.write_text(script, encoding="utf-8")
-        stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return stub_dir
-
-
-def build_consumer_nuget_config(feed):
-    config = ET.Element("configuration")
-    sources = ET.SubElement(config, "packageSources")
-    ET.SubElement(sources, "clear")
-    ET.SubElement(sources, "add", key="tested-packages", value=str(feed))
-    ET.SubElement(sources, "add", key="nuget.org", value="https://api.nuget.org/v3/index.json")
-
-    mapping = ET.SubElement(config, "packageSourceMapping")
-    tested_source = ET.SubElement(mapping, "packageSource", key="tested-packages")
-    for package_id, _ in PACKAGES:
-        ET.SubElement(tested_source, "package", pattern=package_id)
-    nuget_source = ET.SubElement(mapping, "packageSource", key="nuget.org")
-    ET.SubElement(nuget_source, "package", pattern="*")
-    return config
-
-
-def smoke_test(packages_by_id, versions_by_id, expected_bundle_sha256):
-    with tempfile.TemporaryDirectory(prefix="moodletestgen-package-") as directory:
-        consumer = Path(directory)
-        feed = consumer / "feed"
-        feed.mkdir()
-        for package in packages_by_id.values():
-            shutil.copy2(package, feed)
-        shutil.copy2(ROOT / "global.json", consumer)
-
-        shadow_bin = _create_blocked_npm_stubs(consumer)
-
-        package_references = "\n".join(
-            f'    <PackageReference Include="{package_id}" Version="{versions_by_id[package_id]}" />'
-            for package_id, _ in PACKAGES
-        )
-        csproj = f"""<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-  </PropertyGroup>
-  <ItemGroup>
-{package_references}
-  </ItemGroup>
-</Project>
-"""
-        (consumer / "Consumer.csproj").write_text(csproj, encoding="utf-8")
-
-        program = """using System.IO.Compression;
-using System.Security.Cryptography;
-using System.Xml.Linq;
-using MoodleTestGen;
-using MoodleTestGen.Cli;
-using MoodleTestGen.Moodle;
-using MoodleTestGen.Print;
-using static Anton.Utilities.RichText.RichTextFactory;
-
-static string ExtractDocxText(string docxPath)
-{
-    using var archive = ZipFile.OpenRead(docxPath);
-    var entry = archive.GetEntry("word/document.xml")
-        ?? throw new InvalidOperationException($"Missing word/document.xml in {docxPath}");
-    using var stream = entry.Open();
-    var document = XDocument.Load(stream);
-    return string.Concat(document.Descendants()
-        .Where(element => element.Name.LocalName == "t")
-        .Select(element => element.Value));
-}
-
-static void ConfigureSmokeQuiz(QuizBuilder quiz)
-{
-    quiz.Languages(Language.En);
-    quiz.QuestionSet("Arithmetic", set =>
-    {
-        set.MultiChoice(question =>
-        {
-            question.Name("addition");
-            question.Grade(2);
-            question.Question(text => text.Text("What is 2 + 2?"));
-            question.Answer(answer =>
-            {
-                answer.Text("4");
-                answer.Correct();
-            });
-            question.Answer(answer =>
-            {
-                answer.Text("5");
-                answer.Wrong();
-            });
-        });
-        set.Essay(question =>
-        {
-            question.Name("explain");
-            question.Grade(3);
-            question.Question(text =>
-                text.RichText(Create($"Explain {Bold("addition")} using {Code("2 + 2")}")));
-        });
-    });
-}
-
-// 1. Verify MoodleTestGen.Print embedded resources and bundle SHA-256 directly from loaded assembly.
-var printAssembly = typeof(DocxTemplateRenderer).Assembly;
-var resourceNames = printAssembly.GetManifestResourceNames().ToHashSet(StringComparer.Ordinal);
-foreach (var expectedResource in new[]
-{
-    "MoodleTestGen.Print.docx-conversion.cjs",
-    "MoodleTestGen.Print.SamplePrintExam.docx",
-})
-{
-    if (!resourceNames.Contains(expectedResource))
-    {
-        throw new InvalidOperationException($"Missing embedded manifest resource: {expectedResource}");
-    }
-}
-
-using (var bundleStream = printAssembly.GetManifestResourceStream("MoodleTestGen.Print.docx-conversion.cjs")
-    ?? throw new InvalidOperationException("Could not open embedded docx-conversion.cjs stream."))
-{
-    var actualHash = Convert.ToHexStringLower(SHA256.HashData(bundleStream));
-    var expectedHash = Environment.GetEnvironmentVariable("EXPECTED_PRINT_BUNDLE_SHA256");
-    if (!string.Equals(actualHash, expectedHash, StringComparison.Ordinal))
-    {
-        throw new InvalidOperationException($"Embedded bundle SHA-256 mismatch: expected {expectedHash}, got {actualHash}");
-    }
-}
-
-// 2. Exercise MoodleTestGen + MoodleTestGen.Abstractions authoring and Moodle XML export.
-var builder = new QuizBuilder();
-ConfigureSmokeQuiz(builder);
-var quiz = builder.Build("smoke-quiz");
-var moodleXml = quiz.ToMoodleXml(Language.En);
-var xmlDocument = XDocument.Parse(moodleXml);
-if (xmlDocument.Root?.Name.LocalName != "quiz"
-    || !moodleXml.Contains("What is 2 + 2?", StringComparison.Ordinal)
-    || !moodleXml.Contains("multichoice", StringComparison.Ordinal))
-{
-    throw new InvalidOperationException("Moodle XML export check failed.");
-}
-
-// 3. Exercise MoodleTestGen.Print bundled Node DOCX rendering with zero node_modules and npm blocked.
-var workDir = Path.Combine(Path.GetTempPath(), $"moodletestgen-consumer-work-{Guid.NewGuid():N}");
-Directory.CreateDirectory(workDir);
-try
-{
-    var pipelineDir = Path.Combine(workDir, "pipeline-out");
-    var options = new PrintExamOptions
-    {
-        TemplatePath = PrintTemplates.GetSampleTemplatePath(),
-        Duration = TimeSpan.FromMinutes(45),
-        Language = Language.En,
-    };
-    var pipeline = new PrintExamPipeline<DefaultPrintExamModel>(options, DefaultPrintExamModelMapper.Map);
-    var generated = await pipeline.PrintAsync(quiz, pipelineDir);
-    if (generated.Count != 1 || !File.Exists(generated[0].InputPath))
-    {
-        throw new InvalidOperationException("PrintExamPipeline did not produce the expected DOCX file.");
-    }
-    var pipelineDocxText = ExtractDocxText(generated[0].InputPath);
-    if (!pipelineDocxText.Contains("smoke-quiz", StringComparison.Ordinal)
-        || !pipelineDocxText.Contains("What is 2 + 2?", StringComparison.Ordinal)
-        || !pipelineDocxText.Contains("Explain addition using 2 + 2", StringComparison.Ordinal))
-    {
-        throw new InvalidOperationException($"Unexpected rendered DOCX text: {pipelineDocxText}");
-    }
-
-    // 4. Exercise MoodleTestGen.Moodle pure planning.
-    var courseId = new MoodleCourseId(2);
-    var request = new MoodleApplyRequest
-    {
-        Quiz = quiz,
-        Language = Language.En,
-        CourseId = courseId,
-        QuizTitle = MoodleApplyRequest.DefaultQuizTitle(quiz, Language.En),
-    };
-    var snapshot = new PreflightSnapshot(
-        Course: new MoodleCourse(courseId, new MoodleContextId(10)),
-        Categories: [],
-        Questions: [],
-        Quizzes: [],
-        Sections: []);
-    var plan = ApplyPlanner.Plan(request, snapshot);
-    var report = ApplyPlanReport.Render(plan);
-    if (!plan.IsReady || plan.ImportCount != 2 || plan.ReuseCount != 0 || !report.Contains("smoke-quiz", StringComparison.Ordinal))
-    {
-        throw new InvalidOperationException($"ApplyPlanner check failed:\\n{report}");
-    }
-
-    // 5. Exercise MoodleTestGen.Cli commands: list, xml, and print.
-    async Task<int> RunCliAsync(params string[] cliArgs)
-    {
-        var app = MoodleTestGenApp.CreateBuilder(
-            args: cliArgs,
-            driverAssembly: typeof(Program).Assembly,
-            contentRoot: workDir);
-        app.AddQuiz("smoke", ConfigureSmokeQuiz)
-            .ConfigureMoodle(m =>
-            {
-                m.CourseId = 2;
-            });
-        return await app.RunAsync();
-    }
-
-    var listWriter = new StringWriter();
-    var originalOut = Console.Out;
-    int listExitCode;
-    try
-    {
-        Console.SetOut(listWriter);
-        listExitCode = await RunCliAsync("list");
-    }
-    finally
-    {
-        Console.SetOut(originalOut);
-    }
-    var listOutput = listWriter.ToString();
-    if (listExitCode != 0
-        || !listOutput.Contains("smoke:", StringComparison.Ordinal)
-        || !listOutput.Contains("languages en", StringComparison.Ordinal)
-        || !listOutput.Contains("questions 2", StringComparison.Ordinal))
-    {
-        throw new InvalidOperationException($"CLI 'list' command output verification failed (exit {listExitCode}):\\n{listOutput}");
-    }
-
-    var cliXmlDir = Path.Combine(workDir, "cli-xml");
-    if (await RunCliAsync("xml", "smoke", "--language", "en", "--output", cliXmlDir) != 0)
-    {
-        throw new InvalidOperationException("CLI 'xml' command failed.");
-    }
-    var cliXmlPath = Path.Combine(cliXmlDir, "smoke-en.xml");
-    if (!File.Exists(cliXmlPath) || !File.ReadAllText(cliXmlPath).Contains("What is 2 + 2?", StringComparison.Ordinal))
-    {
-        throw new InvalidOperationException("CLI 'xml' output verification failed.");
-    }
-
-    var cliPrintDir = Path.Combine(workDir, "cli-print");
-    if (await RunCliAsync("print", "smoke", "--language", "en", "--output", cliPrintDir) != 0)
-    {
-        throw new InvalidOperationException("CLI 'print' command failed.");
-    }
-    var cliDocxPath = Path.Combine(cliPrintDir, "smoke-en-variant-1.docx");
-    if (!File.Exists(cliDocxPath))
-    {
-        throw new InvalidOperationException("CLI 'print' did not produce smoke-en-variant-1.docx.");
-    }
-    var cliDocxText = ExtractDocxText(cliDocxPath);
-    if (!cliDocxText.Contains("What is 2 + 2?", StringComparison.Ordinal))
-    {
-        throw new InvalidOperationException($"CLI 'print' DOCX text verification failed: {cliDocxText}");
-    }
-
-    Console.WriteLine("OK:ALL_PACKAGES_VERIFIED");
-}
-finally
-{
-    Directory.Delete(workDir, recursive: true);
-}
-"""
-        (consumer / "Program.cs").write_text(program, encoding="utf-8")
-
-        config = build_consumer_nuget_config(feed)
-        ET.ElementTree(config).write(consumer / "NuGet.Config", encoding="utf-8")
-
-        env = dict(os.environ)
-        env.pop("DOCX_CONVERSION_IMPL_DIR", None)
-        env["NUGET_PACKAGES"] = str(consumer / "packages")
-        env["XDG_CACHE_HOME"] = str(consumer / "xdg-cache")
-        env["EXPECTED_PRINT_BUNDLE_SHA256"] = expected_bundle_sha256
-        env["PATH"] = f"{shadow_bin}{os.pathsep}{env.get('PATH', '')}"
-
-        result = subprocess.run(
-            ["dotnet", "run", "--project", "Consumer.csproj", "-c", "Release"],
-            cwd=consumer,
-            env=env,
-            text=True,
-            capture_output=True,
-        )
-        require(result.returncode == 0, f"Clean consumer failed:\n{result.stdout}\n{result.stderr}")
-        require("OK:ALL_PACKAGES_VERIFIED" in result.stdout, f"Unexpected consumer output: {result.stdout}")
-        node_modules = [path for path in consumer.rglob("node_modules")]
-        require(not node_modules, f"Clean consumer unexpectedly created node_modules: {node_modules}")
-
-
 def main():
     directory = Path(sys.argv[1]).resolve()
     props_xml = (ROOT / PROPS_PATH).read_text(encoding="utf-8")
@@ -651,8 +357,7 @@ def main():
             "sha256": digest,
         })
 
-    bundle_sha256 = verify_print_package_provenance(packages_by_id[PRINT_PACKAGE_ID], ROOT)
-    smoke_test(packages_by_id, expected_versions, bundle_sha256)
+    verify_print_package_provenance(packages_by_id[PRINT_PACKAGE_ID], ROOT)
 
     manifest = {
         "schema": 1,
@@ -665,7 +370,7 @@ def main():
     }
     (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     summary = ", ".join(f"{p['file']} ({p['sha256'][:12]})" for p in manifest_packages)
-    print(f"Tested {summary} at {commit}")
+    print(f"Recorded {summary} at {commit}")
 
 
 if __name__ == "__main__":
