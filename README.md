@@ -142,23 +142,37 @@ callbacks, and explicit command-line flags.
 ## CI and releasing
 
 GitHub Actions ([ci.yml](.github/workflows/ci.yml)) runs on every pull request and push to `main`.
-It runs the release-guard tests, restores from `nuget.org` only (`build/NuGet.CI.Config`), builds
-and tests the .NET solution and Print JS tests, packs all five NuGet packages, and verifies them in
-an isolated clean consumer with `npm` blocked on `PATH` and zero `node_modules`. On `push` to
-`main`, CI retains the verified `.nupkg` set and its SHA-256 `manifest.json` as a 90-day artifact.
+It restores from `nuget.org` only (`build/NuGet.CI.Config`), builds the solution, packs all five
+NuGet packages, and runs the .NET and Print JS tests. `tests/MoodleTestGen.Package.Tests` checks the
+contents of those exact packages, and uses them in a clean consumer without `npm` or
+`node_modules`. On `main`, CI then signs the packages with a [GitHub attestation][attestation].
 
-Publishing ([release.yml](.github/workflows/release.yml)) runs when a non-draft GitHub Release with
-tag `v<VersionPrefix>` is published for a commit reachable from `main`. The release workflow checks
-out the trusted guards from `main`, verifies that a successful `main` push CI run produced an
-unmodified artifact matching that exact commit and version, and publishes via NuGet.org OIDC
-Trusted Publishing.
+To release:
 
-To enable NuGet.org OIDC Trusted Publishing for this repository:
+1. Change `VersionPrefix` in `Directory.Build.props`, merge it, and wait until CI passes on `main`.
+2. Publish a GitHub release with the tag `v<VersionPrefix>` on that commit. The tag alone does
+   nothing.
 
-- Configure a Trusted Publishing policy on NuGet.org for repository `AntonC9018/MoodleTestGen`,
-  workflow file `release.yml`, and GitHub Environment `release`.
-- Create the `release` GitHub Environment and set the `NUGET_USER` repository or environment
-  variable to the NuGet.org account username.
+The release ([release.yml](.github/workflows/release.yml)) builds nothing. It publishes the packages
+that CI tested for that commit, after checking that all five are there with the version of the tag,
+and that CI signed each of them for that commit of `main`. If it fails halfway, run it again: it
+skips the packages that are already published. CI keeps packages for 90 days; after that, release a
+new commit.
+
+A new package must be added to `ci.yml`, `release.yml` and the package tests.
+
+Setup:
+
+- NuGet.org has a [trusted publishing policy][trusted-publishing] for the repository
+  `AntonC9018/MoodleTestGen`, the workflow `release.yml` and the environment `release`, so there is
+  no API key to store.
+- The repository variable `NUGET_USER` is the NuGet.org account.
+- The GitHub environment `release` should have the owner as a required reviewer. Without one, anyone
+  who can push a tag can publish any file, because GitHub runs the `release.yml` of the tagged
+  commit.
+
+[attestation]: https://docs.github.com/actions/concepts/security/artifact-attestations
+[trusted-publishing]: https://learn.microsoft.com/nuget/nuget-org/trusted-publishing
 
 Packages target `net10.0`. Licensed under MIT (`MoodleTestGen.Print` uses `MIT AND ISC AND Zlib`
 for its bundled JavaScript dependencies; see `src/MoodleTestGen.Print/THIRD-PARTY-NOTICES.txt` and
