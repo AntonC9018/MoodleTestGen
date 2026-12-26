@@ -201,18 +201,26 @@ public static class ApplyPlanReport
         switch (group.Source)
         {
             case PlannedGroupSource.Unresolved:
+            {
                 return $"'{name}' (unresolved)";
+            }
             case PlannedGroupSource.ExistingGroup:
+            {
                 return string.Create(
                     CultureInfo.InvariantCulture,
                     $"'{name}' (existing group, {group.Group.MemberCount} members, used as it is)");
+            }
             case PlannedGroupSource.Cohort:
+            {
                 var students = enrolStudents
                     ? "every student; those who are not in the course yet will be enrolled"
                     : "only the students who are already in the course";
                 return $"'{name}' (create from cohort '{group.Cohort.Name}': {students})";
+            }
             default:
+            {
                 throw new UnreachableException();
+            }
         }
     }
 

@@ -976,7 +976,9 @@ public static class ApplyPlanner
                     return OptionalPlannedSection.Null;
                 }
             default:
+            {
                 throw new UnreachableException();
+            }
         }
     }
 
