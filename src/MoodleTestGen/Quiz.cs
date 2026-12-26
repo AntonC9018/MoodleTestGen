@@ -822,14 +822,19 @@ public sealed class MultiChoiceBuilder
             switch (pending.Fraction.Kind)
             {
                 case AnswerFractionKind.FlexCorrect:
+                {
                     hasFlexCorrect = true;
                     positiveCount++;
                     positiveWeightTotal += 1m;
                     break;
+                }
                 case AnswerFractionKind.FlexWrong:
+                {
                     flexWrongCount++;
                     break;
+                }
                 case AnswerFractionKind.Explicit:
+                {
                     if (pending.Fraction.Value > 0m)
                     {
                         hasExplicitPositive = true;
@@ -837,9 +842,12 @@ public sealed class MultiChoiceBuilder
                         positiveWeightTotal += pending.Fraction.Value;
                     }
                     break;
+                }
                 default:
+                {
                     Debug.Fail($"Unexpected answer fraction kind: {pending.Fraction.Kind}");
                     break;
+                }
             }
         }
         var hasMixedPositiveFractions = hasFlexCorrect && hasExplicitPositive;
@@ -900,20 +908,25 @@ public sealed class MultiChoiceBuilder
         switch (fraction.Kind)
         {
             case AnswerFractionKind.FlexCorrect:
+            {
                 Debug.Assert(positiveCount > 0, "FlexCorrect requires at least one positive answer.");
                 if (single)
                 {
                     return 100m;
                 }
                 return MaybeRound(100m / positiveCount);
+            }
             case AnswerFractionKind.FlexWrong:
+            {
                 if (scoring.WrongAnswerPenalty == WrongAnswerPenaltyMode.EqualSplit)
                 {
                     Debug.Assert(flexWrongCount > 0, "FlexWrong requires at least one wrong answer.");
                     return Math.Max(-100m, MaybeRound(-100m / flexWrongCount));
                 }
                 return 0m;
+            }
             case AnswerFractionKind.Explicit:
+            {
                 var value = fraction.Value;
                 if (value > 0m)
                 {
@@ -937,9 +950,12 @@ public sealed class MultiChoiceBuilder
                     return Math.Max(-100m, MaybeRound(value));
                 }
                 return 0m;
+            }
             default:
+            {
                 Debug.Fail($"Unexpected answer fraction kind: {fraction.Kind}");
                 return 0m;
+            }
         }
     }
 

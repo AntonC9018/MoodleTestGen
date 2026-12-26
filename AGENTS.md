@@ -1,3 +1,6 @@
+Read and follow `.codingrules/agent-coding-rules.md` before changing C# code,
+reviewing duplication or messages, configuring builders, or writing comments.
+
 ## Encouraged practices
 
 When there's multiple arguments to a function of the same type, or of an unclear type, 

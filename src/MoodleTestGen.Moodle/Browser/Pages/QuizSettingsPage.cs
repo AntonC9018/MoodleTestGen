@@ -160,18 +160,26 @@ internal sealed class QuizSettingsPage(MoodleBrowserSession session)
         switch (requested)
         {
             case QuizVisibility.Visible:
+            {
                 return formVisibility;
+            }
             case QuizVisibility.HiddenUntilOpen:
+            {
                 // The date restriction is what hides the quiz, so it has to be shown otherwise.
                 if (formVisibility.Length == 0)
                 {
                     return ShownVisibility;
                 }
                 return formVisibility;
+            }
             case QuizVisibility.Hidden:
+            {
                 return "";
+            }
             default:
+            {
                 throw new UnreachableException();
+            }
         }
     }
 
